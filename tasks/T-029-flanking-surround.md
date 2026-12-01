@@ -23,6 +23,8 @@ size. The maintainer's rules:
   - an equipped weapon item with a melee attack activity counts;
   - natural weapons count even when unequipped;
   - an Unarmed Strike counts too (maintainer, 2026-10-04: it is a melee weapon).
+  - every creature has an Unarmed Strike, item or not (maintainer, 2026-12-01: a weaponless wizard in melee
+    counts), so every character or NPC threatens at least 5 ft.
 - **Reach:** the weapon's reach (or 10 ft with the Reach property). The 3D distance is the larger of:
   - the horizontal distance (as Opportunity Attacks measure it);
   - the vertical gap between the token boxes plus one square.
@@ -60,7 +62,8 @@ In zz-stage-test, with setting `flanking` = `surround` and a Medium Hostile targ
   - the flavor reads "(flanked: +2)".
 - [x] They stand N and SE: no bonus.
 - [x] Two PCs on W and E, plus a third on N, with PB ≥ 3: +3. With PB 2: +2.
-- [x] The W PC has no melee weapon item at all (weapon unequipped, no Unarmed Strike item): no flanking.
+- [x] ~~The W PC has no melee weapon item at all (weapon unequipped, no Unarmed Strike item): no flanking.~~
+  Superseded 2026-12-01: it flanks with its Unarmed Strike (5 ft).
 - [x] The W PC with only an Unarmed Strike item: flanks (live-tested 2026-10-04).
 - [x] The W PC is Incapacitated, or can't see T: no flanking.
 - [x] A reach weapon two squares W of T, plus a PC adjacent E: flanked.
@@ -88,3 +91,5 @@ In zz-stage-test, with setting `flanking` = `surround` and a Medium Hostile targ
 - 2026-10-04 — Claude (Opus): ranged option `flankingRanged` added; untested live.
 - 2026-10-04 — Claude (Sonnet): live test (scene ZZ T29b, real combat, nextTurn). Unarmed Strike item (unequipped, identifier unarmed-strike) lets W flank; no weapon: none. Ranged option: R longbow and Fire Bolt on flanked T get "(flanked: +2)"; after R's turn rangedFlank.active=[T] and a W melee attack gets +3 (PB 3); R attacking T on consecutive turns keeps adding; R attacking another target drops it to +2 and active=[other]; R Incapacitated or behind a wall: +2 only; E removed (one melee flanker + R): no bonus, ranged roll plain; flankingRanged off: ranged rolls get nothing, melee +2; deleting the combat clears rangedFlank. All pass. Cleaned up.
 - 2026-10-04 — Claude (Opus): ranged contributors are no longer dropped for Incapacitated, lost sight or a changed side; only the turn rule ends them (maintainer). Untested live.
+- 2026-12-01 — Claude (Opus 5.5): every character / NPC threatens 5 ft (Unarmed Strike without an item), per the
+  maintainer after a weaponless wizard didn't count at the table.

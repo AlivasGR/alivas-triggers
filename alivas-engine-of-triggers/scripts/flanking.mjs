@@ -13,8 +13,8 @@
  *
  * Variant "surround" (after Aardvark's Flanking; any grid, also gridless): a creature is flanked while two or more of
  * its opponents (creatures their faction regards as hostile to it) threaten it — each can see it, isn't Incapacitated,
- * wields a melee weapon (an equipped melee weapon; natural weapons and Unarmed Strikes always count) and has it within
- * that weapon's reach — and at least two of them are on opposite sides of it: the straight line between their centres
+ * wields a melee weapon (an equipped melee weapon; natural weapons always count; every creature has an Unarmed Strike,
+ * reach 5 ft) and has it within that weapon's reach — and at least two of them are on opposite sides of it: the straight line between their centres
  * (in 3D: token size and elevation count) passes through the target's space. Melee attacks against a flanked creature
  * by one of its opponents get +1 for each opponent threatening it, up to the attacker's Proficiency Bonus. Stacks with
  * Advantage.
@@ -195,12 +195,13 @@ function distance3d(a, b) {
 
 /**
  * The longest reach among the melee weapons a creature wields (equipped weapons with a melee attack; natural weapons
- * count even unequipped, and so does an Unarmed Strike). 0 when it wields none.
+ * count even unequipped). Every creature can make an Unarmed Strike (2024 PHB), which counts as a melee weapon here
+ * (maintainer, 2026-10-04), so the reach is at least 5 ft for any character or NPC, Unarmed Strike item or not.
  * @param {Actor} actor
  * @returns {number}
  */
 function meleeReach(actor) {
-  let reach = 0;
+  let reach = ["character", "npc"].includes(actor?.type) ? 5 : 0;
   for ( const item of actor?.items ?? [] ) {
     if ( item.type !== "weapon" ) continue;
     const always = (item.system.type?.value === "natural") || (item.system.identifier === "unarmed-strike");
