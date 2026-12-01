@@ -49,6 +49,11 @@
           "type": "feat",
           "book": "MM'25",
           "page": "166"
+        },
+        {
+          "name": "Spell Immunity",
+          "type": "feat",
+          "owner": "Helmed Horror"
         }
       ]
     }

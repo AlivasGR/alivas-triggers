@@ -1,0 +1,144 @@
+{
+  "_id": "vVaPw4TUq5z14TGt",
+  "name": "Multiattack",
+  "type": "feat",
+  "system": {
+    "source": {
+      "custom": "",
+      "book": "MM'25",
+      "page": "166",
+      "license": "",
+      "rules": "2024",
+      "revision": 1
+    },
+    "description": {
+      "value": "<p><em>Alivas's Box of Triggers — mechanics patch for Multiattack (MM'25 p. 166). Patched items keep their own description; this entry carries no rules text.</em></p>",
+      "chat": ""
+    },
+    "identifier": "multiattack",
+    "type": {
+      "value": "monster",
+      "subtype": ""
+    },
+    "properties": [],
+    "advancement": {},
+    "requirements": "",
+    "crewed": false,
+    "enchant": {},
+    "prerequisites": {
+      "items": [],
+      "repeatable": false
+    },
+    "uses": {
+      "max": "",
+      "spent": 0,
+      "recovery": []
+    },
+    "activities": {}
+  },
+  "ownership": {
+    "default": 0
+  },
+  "img": "icons/skills/melee/blade-tips-triple-steel.webp",
+  "flags": {
+    "alivas-box-of-triggers": {
+      "version": 1,
+      "match": [
+        {
+          "name": "Multiattack",
+          "type": "feat",
+          "book": "MM'25",
+          "page": "166"
+        },
+        {
+          "name": "Multiattack",
+          "type": "feat",
+          "compendiumSource": "Compendium.dnd-monster-manual.features.Item.mmMultiattack000",
+          "owner": "Helmed Horror"
+        },
+        {
+          "name": "Multiattack",
+          "type": "feat",
+          "owner": "Helmed Horror"
+        }
+      ]
+    }
+  },
+  "effects": [
+    {
+      "_id": "X1i1WJ4AVHeskxkE",
+      "name": "Multiattack",
+      "img": "icons/skills/melee/blade-tips-triple-steel.webp",
+      "description": "",
+      "type": "base",
+      "transfer": true,
+      "disabled": false,
+      "statuses": [],
+      "duration": {
+        "value": null,
+        "units": "seconds",
+        "expiry": null,
+        "expired": false
+      },
+      "system": {
+        "changes": [],
+        "origin": {
+          "actor": null,
+          "behavior": null,
+          "effect": null,
+          "item": null,
+          "message": null
+        },
+        "conditions": "{}",
+        "magical": true,
+        "rider": {
+          "statuses": []
+        }
+      },
+      "flags": {
+        "alivas-engine-of-triggers": {
+          "extraAttack": {
+            "count": 1,
+            "item": [
+              {
+                "k": "name",
+                "v": "Arcane Sword"
+              }
+            ]
+          }
+        }
+      },
+      "origin": null,
+      "start": null,
+      "tint": "#ffffff",
+      "showIcon": 1,
+      "folder": null,
+      "sort": 0,
+      "_stats": {
+        "coreVersion": "14.368",
+        "systemId": "dnd5e",
+        "systemVersion": "6.0.5",
+        "createdTime": 1795000000000,
+        "modifiedTime": 1795000000000,
+        "lastModifiedBy": null,
+        "compendiumSource": null,
+        "duplicateSource": null,
+        "exportSource": null
+      },
+      "_key": "!items.effects!vVaPw4TUq5z14TGt.X1i1WJ4AVHeskxkE"
+    }
+  ],
+  "_stats": {
+    "coreVersion": "14.368",
+    "systemId": "dnd5e",
+    "systemVersion": "6.0.5",
+    "createdTime": 1795000000000,
+    "modifiedTime": 1795000000000,
+    "lastModifiedBy": null,
+    "compendiumSource": null,
+    "duplicateSource": null,
+    "exportSource": null
+  },
+  "sort": 0,
+  "_key": "!items!vVaPw4TUq5z14TGt"
+}

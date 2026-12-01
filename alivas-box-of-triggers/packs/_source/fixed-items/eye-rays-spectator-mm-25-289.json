@@ -116,7 +116,8 @@
                 ],
                 "to": {
                   "who": "targets"
-                }
+                },
+                "noRepeat": "turn"
               }
             ]
           }
@@ -509,13 +510,18 @@
   "img": "icons/magic/perception/eye-ringed-glow-angry-small-red.webp",
   "flags": {
     "alivas-box-of-triggers": {
-      "version": 1,
+      "version": 2,
       "match": [
         {
           "name": "Eye Rays",
           "type": "feat",
           "book": "MM'25",
           "page": "289"
+        },
+        {
+          "name": "Eye Rays",
+          "type": "feat",
+          "owner": "Spectator"
         }
       ]
     }

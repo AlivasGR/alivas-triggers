@@ -1,0 +1,304 @@
+{
+  "_id": "J79IcUl2WuwJB4Dg",
+  "name": "Pseudopod",
+  "type": "weapon",
+  "system": {
+    "source": {
+      "custom": "",
+      "book": "MM'25",
+      "page": "212",
+      "license": "",
+      "rules": "2024",
+      "revision": 1
+    },
+    "description": {
+      "value": "<p><em>Alivas's Box of Triggers — mechanics patch for Pseudopod (MM'25 p. 212). Patched items keep their own description; this entry carries no rules text.</em></p>",
+      "chat": ""
+    },
+    "identifier": "pseudopod",
+    "type": {
+      "value": "natural",
+      "baseItem": ""
+    },
+    "properties": [],
+    "proficient": 1,
+    "equipped": true,
+    "quantity": 1,
+    "weight": {
+      "value": 0,
+      "units": "lb"
+    },
+    "range": {
+      "value": null,
+      "long": null,
+      "reach": 5,
+      "units": "ft"
+    },
+    "damage": {
+      "base": {
+        "number": 1,
+        "denomination": 8,
+        "bonus": "",
+        "types": [
+          "bludgeoning"
+        ],
+        "custom": {
+          "enabled": false,
+          "formula": ""
+        },
+        "scaling": {
+          "mode": "",
+          "number": 1
+        }
+      },
+      "versatile": {
+        "number": null,
+        "denomination": null,
+        "bonus": "",
+        "types": [],
+        "custom": {
+          "enabled": false,
+          "formula": ""
+        },
+        "scaling": {
+          "number": 1
+        }
+      }
+    },
+    "uses": {
+      "max": "",
+      "spent": 0,
+      "recovery": []
+    },
+    "rarity": "",
+    "attunement": "",
+    "magicalBonus": null,
+    "mastery": "",
+    "activities": {
+      "h70z874W3STglDCi": {
+        "_id": "h70z874W3STglDCi",
+        "type": "attack",
+        "name": "",
+        "sort": 0,
+        "img": null,
+        "activation": {
+          "type": "action",
+          "value": 1,
+          "override": false
+        },
+        "consumption": {
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": true,
+          "targets": []
+        },
+        "description": {
+          "chatFlavor": ""
+        },
+        "duration": {
+          "units": "inst",
+          "concentration": false,
+          "override": false
+        },
+        "range": {
+          "value": "5",
+          "units": "ft",
+          "override": true
+        },
+        "target": {
+          "prompt": true,
+          "override": false,
+          "template": {
+            "contiguous": false,
+            "stationary": false,
+            "units": "ft"
+          },
+          "affects": {
+            "count": "1",
+            "type": "creature",
+            "choice": false
+          }
+        },
+        "uses": {
+          "spent": 0,
+          "max": "",
+          "recovery": []
+        },
+        "effects": [
+          {
+            "_id": "te5AJwUGuomvTavi",
+            "level": {},
+            "onSave": false
+          }
+        ],
+        "flags": {},
+        "visibility": {
+          "level": {},
+          "requireAttunement": false,
+          "requireIdentification": false,
+          "requireMagic": false
+        },
+        "damage": {
+          "includeBase": true,
+          "critical": {
+            "allow": true
+          },
+          "parts": [
+            {
+              "number": 1,
+              "denomination": 8,
+              "bonus": "",
+              "types": [
+                "acid"
+              ],
+              "custom": {
+                "enabled": false,
+                "formula": ""
+              },
+              "scaling": {
+                "mode": "",
+                "number": 1
+              }
+            }
+          ]
+        },
+        "attack": {
+          "ability": "",
+          "bonus": "",
+          "flat": false,
+          "critical": {
+            "threshold": null
+          },
+          "type": {
+            "value": "melee",
+            "classification": "weapon"
+          }
+        }
+      }
+    }
+  },
+  "ownership": {
+    "default": 0
+  },
+  "img": "icons/creatures/slimes/slime-movement-pseudopods-green.webp",
+  "flags": {
+    "alivas-box-of-triggers": {
+      "version": 1,
+      "match": [
+        {
+          "name": "Pseudopod",
+          "type": "weapon",
+          "book": "MM'25",
+          "page": "212"
+        },
+        {
+          "name": "Pseudopod",
+          "type": "weapon",
+          "compendiumSource": "Compendium.dnd-monster-manual.features.Item.mmPseudopod00000",
+          "owner": "Mimic"
+        },
+        {
+          "name": "Pseudopod",
+          "type": "weapon",
+          "owner": "Mimic"
+        }
+      ]
+    }
+  },
+  "effects": [
+    {
+      "_id": "te5AJwUGuomvTavi",
+      "name": "Grappled (Mimic)",
+      "img": "icons/magic/acid/dissolve-arm-flesh.webp",
+      "description": "",
+      "type": "base",
+      "transfer": false,
+      "disabled": false,
+      "statuses": [
+        "grappled"
+      ],
+      "duration": {
+        "value": null,
+        "units": "seconds",
+        "expiry": null,
+        "expired": false
+      },
+      "system": {
+        "changes": [],
+        "origin": {
+          "actor": null,
+          "behavior": null,
+          "effect": null,
+          "item": null,
+          "message": null
+        },
+        "conditions": "{}",
+        "magical": true,
+        "rider": {
+          "statuses": []
+        }
+      },
+      "flags": {
+        "alivas-engine-of-triggers": {
+          "tether": {
+            "range": 5,
+            "drag": true,
+            "dc": 13,
+            "escapeMode": "disadvantage"
+          },
+          "attackedWith": {
+            "mode": "advantage",
+            "by": "source",
+            "item": [
+              "bite"
+            ]
+          },
+          "onlyIf": [
+            {
+              "k": "traits.size",
+              "o": "in",
+              "v": [
+                "tiny",
+                "sm",
+                "med",
+                "lg"
+              ]
+            }
+          ]
+        }
+      },
+      "origin": null,
+      "start": null,
+      "tint": "#ffffff",
+      "showIcon": 1,
+      "folder": null,
+      "sort": 0,
+      "_stats": {
+        "coreVersion": "14.368",
+        "systemId": "dnd5e",
+        "systemVersion": "6.0.5",
+        "createdTime": 1795000000000,
+        "modifiedTime": 1795000000000,
+        "lastModifiedBy": null,
+        "compendiumSource": null,
+        "duplicateSource": null,
+        "exportSource": null
+      },
+      "_key": "!items.effects!J79IcUl2WuwJB4Dg.te5AJwUGuomvTavi"
+    }
+  ],
+  "_stats": {
+    "coreVersion": "14.368",
+    "systemId": "dnd5e",
+    "systemVersion": "6.0.5",
+    "createdTime": 1795000000000,
+    "modifiedTime": 1795000000000,
+    "lastModifiedBy": null,
+    "compendiumSource": null,
+    "duplicateSource": null,
+    "exportSource": null
+  },
+  "sort": 0,
+  "_key": "!items!J79IcUl2WuwJB4Dg"
+}

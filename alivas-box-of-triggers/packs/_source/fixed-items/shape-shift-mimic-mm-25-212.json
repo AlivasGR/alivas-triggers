@@ -1,0 +1,382 @@
+{
+  "_id": "9aFkEIZV4X7iFpD2",
+  "name": "Shape-Shift",
+  "type": "feat",
+  "system": {
+    "source": {
+      "custom": "",
+      "book": "MM'25",
+      "page": "212",
+      "license": "",
+      "rules": "2024",
+      "revision": 1
+    },
+    "description": {
+      "value": "<p><em>Alivas's Box of Triggers — mechanics patch for Shape-Shift (MM'25 p. 212). Patched items keep their own description; this entry carries no rules text.</em></p>",
+      "chat": ""
+    },
+    "identifier": "shape-shift",
+    "type": {
+      "value": "monster",
+      "subtype": ""
+    },
+    "properties": [],
+    "advancement": {},
+    "requirements": "",
+    "crewed": false,
+    "enchant": {},
+    "prerequisites": {
+      "items": [],
+      "repeatable": false
+    },
+    "uses": {
+      "max": "",
+      "spent": 0,
+      "recovery": []
+    },
+    "activities": {
+      "X7bC5kdBjmfaDm3c": {
+        "_id": "X7bC5kdBjmfaDm3c",
+        "type": "utility",
+        "name": "Object Form",
+        "sort": 0,
+        "img": null,
+        "activation": {
+          "type": "bonus",
+          "value": 1,
+          "override": false
+        },
+        "consumption": {
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": false,
+          "targets": []
+        },
+        "description": {
+          "chatFlavor": ""
+        },
+        "duration": {
+          "units": "perm",
+          "concentration": false,
+          "override": false
+        },
+        "range": {
+          "units": "self",
+          "override": false
+        },
+        "target": {
+          "prompt": false,
+          "override": false,
+          "template": {
+            "contiguous": false,
+            "stationary": false,
+            "units": "ft"
+          },
+          "affects": {
+            "type": "self",
+            "choice": false
+          }
+        },
+        "uses": {
+          "spent": 0,
+          "max": "",
+          "recovery": []
+        },
+        "effects": [
+          {
+            "_id": "xLObAIoxtV4eNfez",
+            "level": {},
+            "onSave": false
+          }
+        ],
+        "flags": {},
+        "visibility": {
+          "level": {},
+          "requireAttunement": false,
+          "requireIdentification": false,
+          "requireMagic": false
+        }
+      },
+      "R9uXeALNpBvFKyNX": {
+        "_id": "R9uXeALNpBvFKyNX",
+        "type": "utility",
+        "name": "True Form",
+        "sort": 10,
+        "img": null,
+        "activation": {
+          "type": "bonus",
+          "value": 1,
+          "override": false
+        },
+        "consumption": {
+          "scaling": {
+            "allowed": false
+          },
+          "spellSlot": false,
+          "targets": []
+        },
+        "description": {
+          "chatFlavor": ""
+        },
+        "duration": {
+          "units": "inst",
+          "concentration": false,
+          "override": false
+        },
+        "range": {
+          "units": "self",
+          "override": false
+        },
+        "target": {
+          "prompt": false,
+          "override": false,
+          "template": {
+            "contiguous": false,
+            "stationary": false,
+            "units": "ft"
+          },
+          "affects": {
+            "type": "self",
+            "choice": false
+          }
+        },
+        "uses": {
+          "spent": 0,
+          "max": "",
+          "recovery": []
+        },
+        "effects": [],
+        "flags": {
+          "alivas-engine-of-triggers": {
+            "onUse": [
+              {
+                "type": "endEffect",
+                "name": "Object Form"
+              }
+            ]
+          }
+        },
+        "visibility": {
+          "level": {},
+          "requireAttunement": false,
+          "requireIdentification": false,
+          "requireMagic": false
+        }
+      }
+    }
+  },
+  "ownership": {
+    "default": 0
+  },
+  "img": "icons/magic/control/silhouette-hold-change-blue.webp",
+  "flags": {
+    "alivas-box-of-triggers": {
+      "version": 1,
+      "match": [
+        {
+          "name": "Shape-Shift",
+          "type": "feat",
+          "book": "MM'25",
+          "page": "212"
+        },
+        {
+          "name": "Shape-Shift",
+          "type": "feat",
+          "compendiumSource": "Compendium.dnd-monster-manual.features.Item.mmShapeshift0000",
+          "owner": "Mimic"
+        },
+        {
+          "name": "Shape-Shift",
+          "type": "feat",
+          "owner": "Mimic"
+        }
+      ]
+    }
+  },
+  "effects": [
+    {
+      "_id": "xLObAIoxtV4eNfez",
+      "name": "Object Form",
+      "img": "icons/containers/chest/chest-reinforced-steel-brown.webp",
+      "description": "",
+      "type": "base",
+      "transfer": false,
+      "disabled": false,
+      "statuses": [],
+      "duration": {
+        "value": null,
+        "units": "seconds",
+        "expiry": null,
+        "expired": false
+      },
+      "system": {
+        "changes": [],
+        "origin": {
+          "actor": null,
+          "behavior": null,
+          "effect": null,
+          "item": null,
+          "message": null
+        },
+        "conditions": "{}",
+        "magical": true,
+        "rider": {
+          "statuses": []
+        }
+      },
+      "flags": {
+        "alivas-engine-of-triggers": {
+          "triggers": [
+            {
+              "label": "Adhesive",
+              "event": "hit",
+              "filter": [
+                {
+                  "k": "attackType",
+                  "v": "melee"
+                },
+                {
+                  "k": "distance",
+                  "o": "lte",
+                  "v": 5
+                },
+                {
+                  "k": "traits.size",
+                  "o": "in",
+                  "v": [
+                    "tiny",
+                    "sm",
+                    "med",
+                    "lg",
+                    "huge"
+                  ]
+                }
+              ],
+              "ask": "The mimic was hit in melee in object form. Did the attacker touch it, so the attacker adheres? (A weapon that struck it may stick instead: your call.)",
+              "action": {
+                "type": "giveEffect",
+                "effect": "Grappled (Adhesive)",
+                "to": {
+                  "who": "subject"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "origin": null,
+      "start": null,
+      "tint": "#ffffff",
+      "showIcon": 1,
+      "folder": null,
+      "sort": 0,
+      "_stats": {
+        "coreVersion": "14.368",
+        "systemId": "dnd5e",
+        "systemVersion": "6.0.5",
+        "createdTime": 1795000000000,
+        "modifiedTime": 1795000000000,
+        "lastModifiedBy": null,
+        "compendiumSource": null,
+        "duplicateSource": null,
+        "exportSource": null
+      },
+      "_key": "!items.effects!9aFkEIZV4X7iFpD2.xLObAIoxtV4eNfez"
+    },
+    {
+      "_id": "gfcvJnrFiBAUszvJ",
+      "name": "Grappled (Adhesive)",
+      "img": "icons/magic/acid/dissolve-arm-flesh.webp",
+      "description": "",
+      "type": "base",
+      "transfer": false,
+      "disabled": false,
+      "statuses": [
+        "grappled"
+      ],
+      "duration": {
+        "value": null,
+        "units": "seconds",
+        "expiry": null,
+        "expired": false
+      },
+      "system": {
+        "changes": [],
+        "origin": {
+          "actor": null,
+          "behavior": null,
+          "effect": null,
+          "item": null,
+          "message": null
+        },
+        "conditions": "{}",
+        "magical": true,
+        "rider": {
+          "statuses": []
+        }
+      },
+      "flags": {
+        "alivas-engine-of-triggers": {
+          "tether": {
+            "range": 5,
+            "drag": true,
+            "dc": 13,
+            "escapeMode": "disadvantage"
+          },
+          "attackedWith": {
+            "mode": "advantage",
+            "by": "source",
+            "item": [
+              "bite"
+            ]
+          },
+          "onlyIf": [
+            {
+              "k": "traits.size",
+              "o": "in",
+              "v": [
+                "tiny",
+                "sm",
+                "med",
+                "lg",
+                "huge"
+              ]
+            }
+          ]
+        }
+      },
+      "origin": null,
+      "start": null,
+      "tint": "#ffffff",
+      "showIcon": 1,
+      "folder": null,
+      "sort": 0,
+      "_stats": {
+        "coreVersion": "14.368",
+        "systemId": "dnd5e",
+        "systemVersion": "6.0.5",
+        "createdTime": 1795000000000,
+        "modifiedTime": 1795000000000,
+        "lastModifiedBy": null,
+        "compendiumSource": null,
+        "duplicateSource": null,
+        "exportSource": null
+      },
+      "_key": "!items.effects!9aFkEIZV4X7iFpD2.gfcvJnrFiBAUszvJ"
+    }
+  ],
+  "_stats": {
+    "coreVersion": "14.368",
+    "systemId": "dnd5e",
+    "systemVersion": "6.0.5",
+    "createdTime": 1795000000000,
+    "modifiedTime": 1795000000000,
+    "lastModifiedBy": null,
+    "compendiumSource": null,
+    "duplicateSource": null,
+    "exportSource": null
+  },
+  "sort": 0,
+  "_key": "!items!9aFkEIZV4X7iFpD2"
+}

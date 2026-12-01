@@ -4,7 +4,8 @@
  * Unarmed Strike are built from these; nothing here is specific to one maneuver.
  *
  * Tether (effect flag `tether`) — a hold one creature keeps on another (Grappled):
- *   On the effect, as authored:  tether: { range: 5, drag: true }
+ *   On the effect, as authored:  tether: { range: 5, drag: true, escapeMode: "disadvantage" }
+ *                                (escapeMode: checks to escape it have Disadvantage / Advantage — the Mimic's grapple)
  *   Stamped when applied:        tether: { …, source: <holder token uuid>, dc: <escape DC> }  (dc: the applying
  *                                activity's save DC, or tether.dc if authored)
  *   It ends (the effect is deleted) when the holder is Incapacitated, when the two are farther apart than `range`, or
@@ -320,6 +321,11 @@ export const MANEUVER_ACTIONS = {
       if ( !Number.isFinite(dc) ) continue;
       let adv = a.advantage === true, dis = false;
       if ( (a.advantage === "larger") && target ) { const d = sizeDiff(bearer, target); adv = d < 0; dis = d > 0; }
+      if ( a.dc === "tether" ) {
+        const mode = tethersOn(bearer)[0]?.getFlag(MODULE_ID, "tether")?.escapeMode;
+        if ( mode === "disadvantage" ) dis = true;
+        if ( mode === "advantage" ) adv = true;
+      }
       // roll "attack": an attack roll with the bearer's best equipped melee weapon instead of a check (Disarm).
       const { total } = a.roll === "attack"
         ? await rollWeaponAttack(bearer, { advantage: adv, disadvantage: dis })
@@ -389,7 +395,9 @@ export const MANEUVER_ACTIONS = {
     if ( !held.length ) return {};
     const e = held[0];
     const dc = Number(e.getFlag(MODULE_ID, "tether").dc) || 10;
-    const { total } = await rollCheck(bearer, { skills: trigger.action.skills ?? ["ath", "acr"], target: dc });
+    const mode = e.getFlag(MODULE_ID, "tether").escapeMode;
+    const { total } = await rollCheck(bearer, { skills: trigger.action.skills ?? ["ath", "acr"], target: dc,
+      disadvantage: mode === "disadvantage", advantage: mode === "advantage" });
     const success = (total ?? -1) >= dc;
     if ( success ) await endTether(e, `${bearer.name} breaks free (${total} vs DC ${dc})`);
     else await deps.announce(trigger, effect, bearer, event, `${bearer.name} fails to break free (${total} vs DC ${dc}).`);

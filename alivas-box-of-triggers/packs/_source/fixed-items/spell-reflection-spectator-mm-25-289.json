@@ -143,6 +143,11 @@
           "type": "feat",
           "book": "MM'25",
           "page": "289"
+        },
+        {
+          "name": "Spell Reflection",
+          "type": "feat",
+          "owner": "Spectator"
         }
       ]
     }

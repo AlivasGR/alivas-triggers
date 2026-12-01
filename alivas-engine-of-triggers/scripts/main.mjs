@@ -64,8 +64,9 @@
  *                                     any die >= threshold destroys one and that attack's damage is blocked.
  *                                     Remaining count lives on the effect (flag "remaining")
  *   restoreDuplicates { count }       duplicates reappear: remaining goes back to count (only if any were lost)
- *   random { formula, results: [{ roll: "1" | "2-3", effect, label }], to }
- *                                     roll on a table; the matching row's effect (from this item) goes to `to` (Wild Surge)
+ *   random { formula, results: [{ roll: "1" | "2-3", effect, label }], to, noRepeat }
+ *                                     roll on a table; the matching row's effect (from this item) goes to `to` (Wild Surge);
+ *                                     noRepeat "turn": reroll a row already rolled this combat turn (Spectator Eye Rays)
  *   teleport { range, sight, to }     the creature's controller picks a spot within range (that it can see) and it moves there
  *   push { distance, to, from }       move creatures straight away from the bearer (from "source": the effect's source);
  *                                     negative pulls; stops at walls and creatures (Thunderous Smite)
@@ -89,7 +90,11 @@
  *                                                  (the weapon's die and modifier) when that's higher on average; the
  *                                                  first entry whose filter passes (damage roll data + held) — Unarmed
  *                                                  Fighting
- *   attackedWith { mode, once, by, attacker }      by: uuid, "source", or "allyOfSource" (Help); attacker: roll-data filter
+ *   attackedWith { mode, once, by, attacker, item }  by: uuid, "source", or "allyOfSource" (Help); attacker: roll-data
+ *                                                  filter; item: [identifiers] — only attacks with those items
+ *   saveAdvantageVsMagic                           Advantage on saves against spells and other magical effects (Magic
+ *                                                  Resistance): the save's source is a spell, a magic item, or has the
+ *                                                  Magical property (workflow.mjs isMagicalSource)
  *   checksWith   { mode, once, skills, tools, abilities }  the bearer's checks (Help's ability-check form)
  *   attacksWith { mode, once, unlessTarget }       unlessTarget "source": not against the effect's source (Compelled Duel)
  *   light { bright, dim, color }                   the bearer's token sheds this light while the effect lasts
@@ -511,8 +516,10 @@ Hooks.on("updateWorldTime", async (worldTime, delta) => {
  * effect ends after the next attack against it. `by`: only attacks by that creature — an actor uuid, or "source" (the
  * creature that applied the effect). `attacker`: a filter on the attacker's roll data (e.g. its creature type).
  */
-function attackedRuleApplies(rule, effect, attacker) {
+function attackedRuleApplies(rule, effect, attacker, activity=null) {
   if ( !rule?.mode ) return false;
+  // item: only attacks with these items (identifiers) — the Mimic's Bite against a creature it grapples.
+  if ( rule.item?.length && !rule.item.includes(activity?.item?.system?.identifier) ) return false;
   if ( rule.by === "source" ) { if ( effect.getSourceActor?.()?.uuid !== attacker?.uuid ) return false; }
   else if ( rule.by === "allyOfSource" ) {
     // Help: an ally of whoever applied it (not that creature itself).
@@ -547,7 +554,7 @@ Hooks.on("dnd5e.preRollAttackV2", config => {
   for ( const target of targets ) {
     for ( const effect of target.appliedEffects ?? [] ) {
       const rule = effect.getFlag(MODULE_ID, "attackedWith");
-      if ( attackedRuleApplies(rule, effect, attacker) ) apply(rule);
+      if ( attackedRuleApplies(rule, effect, attacker, config.subject) ) apply(rule);
     }
   }
   for ( const effect of attacker?.appliedEffects ?? [] ) {
@@ -580,7 +587,7 @@ Hooks.on("dnd5e.rollAttackV2", (rolls, { subject }={}) => {
   for ( const target of targets ) {
     for ( const effect of target.appliedEffects ?? [] ) {
       const rule = effect.getFlag(MODULE_ID, "attackedWith");
-      if ( rule?.once && attackedRuleApplies(rule, effect, attacker) ) deleteEffectAs(effect);
+      if ( rule?.once && attackedRuleApplies(rule, effect, attacker, subject) ) deleteEffectAs(effect);
     }
   }
   for ( const effect of attacker?.appliedEffects ?? [] ) {
@@ -1505,6 +1512,9 @@ async function beforeDamage(actor, damages, options) {
   return { damages, options: { ...options, [MODULE_ID]: { ...(options[MODULE_ID] ?? {}), reacted: true } } };
 }
 
+/** random noRepeat "turn": results already rolled, by bearer, item and turn. */
+const randomUsed = new Map();
+
 /** "combat:round:turn" of the running combat this creature is in, or null out of combat. */
 function turnKeyFor(actor) {
   const combat = combatOf(actor);
@@ -2284,6 +2294,14 @@ function saveResultText(actor, label, success, ends, detail="") {
 }
 
 /** What a trigger's selector can refer to. */
+/** The item an effect came from (its origin may be the item or one of its activities), or null. */
+function originItemOf(effect) {
+  let doc = null;
+  try { doc = effect?.origin ? fromUuidSync(effect.origin) : null; } catch(err) { doc = null; }
+  if ( !doc && (effect?.parent?.documentName === "Item") ) doc = effect.parent;
+  return doc?.documentName === "Item" ? doc : (doc?.item ?? null);
+}
+
 function selectorContext(effect, bearer, context={}, trigger={}) {
   const label = trigger.label ?? effect?.name ?? "";
   return {
@@ -2403,6 +2421,8 @@ const ACTIONS = {
     if ( !recipients.length ) return {};
     const data = give.toObject();
     data.origin ??= (originItem ?? parentItem)?.uuid ?? effect.origin;
+    // A hold given by a trigger (the Mimic's Adhesive) is held by the bearer.
+    Maneuvers.stampTether(data, { actor: bearer });
     await Creatures.giveEffect(data, recipients);
     await announce(trigger, effect, bearer, event, `${recipients.map(a => a.name).join(", ")} ${recipients.length > 1 ? "get" : "gets"} <strong>${give.name}</strong>.`);
     return {};
@@ -2767,12 +2787,23 @@ const ACTIONS = {
    */
   async random(trigger, effect, bearer, event, context={}) {
     const a = trigger.action;
-    const roll = await new Roll(String(a.formula || "1d8"), bearer.getRollData()).evaluate();
     const inRange = (spec, n) => {
       const [lo, hi] = String(spec ?? "").split("-").map(s => Number(s.trim()));
       return Number.isFinite(lo) && (n >= lo) && (n <= (Number.isFinite(hi) ? hi : lo));
     };
-    const result = (a.results ?? []).find(r => inRange(r.roll, roll.total));
+    // noRepeat "turn": a result already rolled during this combat turn is rerolled (the Spectator's Eye Rays). Out of
+    // combat there are no turns: no limit.
+    const turn = (a.noRepeat === "turn") ? turnKeyFor(bearer) : null;
+    const memoKey = turn ? `${bearer.uuid}|${effect?.parent?.uuid ?? effect?.name ?? ""}|${turn}` : null;
+    const used = memoKey ? (randomUsed.get(memoKey) ?? new Set()) : null;
+    let roll, result;
+    for ( let i = 0; i < 20; i++ ) {
+      roll = await new Roll(String(a.formula || "1d8"), bearer.getRollData()).evaluate();
+      result = (a.results ?? []).find(r => inRange(r.roll, roll.total));
+      if ( !used || !result || !used.has(result.roll) ) break;
+      if ( (a.results ?? []).every(r => used.has(r.roll)) ) break;
+    }
+    if ( used && result ) { used.add(result.roll); randomUsed.set(memoKey, used); }
     const label = trigger.label ?? effect.name;
     await roll.toMessage({ speaker: ChatMessage.implementation.getSpeaker({ actor: bearer }),
       flavor: `${label}: ${result ? `<strong>${foundry.utils.escapeHTML(result.label || result.effect)}</strong>` : "no result"}` });
@@ -2925,7 +2956,8 @@ const ACTIONS = {
     for ( const actor of recipients ) {
       const mods = resolveSaveModifiers(a.modifiers, effect, actor, event, context);
       const spec = { ability: a.ability, dc: dc + mods.dc, disadvantage: mods.disadvantage, bonus: mods.bonus,
-        advantage: mods.advantage || Workflow.hasSaveAdvantage(actor, a.failStatus ? [a.failStatus] : []) };
+        advantage: mods.advantage || Workflow.hasSaveAdvantage(actor, a.failStatus ? [a.failStatus] : [])
+          || Workflow.magicSaveAdvantage(actor, originItemOf(effect)) };
       const { total, success } = await Workflow.rollSaveOutcome(actor, spec, label);
       if ( total === null ) continue;
       const ends = !a.to && (resolveThen(trigger.then, { success }) === "remove");

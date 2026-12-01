@@ -79,7 +79,7 @@ export async function resolveSave(activity, targets, { usage=null, label, origin
   const results = await Promise.all(targets.map(async actor => autoSaves(activity, actor) ? { actor, total: 0, success: true, auto: true } : ({ actor,
     ...(await rollSaveOutcome(actor, { ability, dc,
       // Activity flag saveAdvantage: the targets save with advantage (Shove Aside).
-      advantage: hasSaveAdvantage(actor, statuses) || !!activity.flags?.[MODULE_ID]?.saveAdvantage
+      advantage: hasSaveAdvantage(actor, statuses) || magicSaveAdvantage(actor, activity.item) || !!activity.flags?.[MODULE_ID]?.saveAdvantage
         || (!!activity.flags?.[MODULE_ID]?.saveAdvantageWhenFighting && fighting(activity.actor, actor)) }, label)) })));
   const rolled = results.filter(r => r.total !== null);
 
@@ -253,6 +253,24 @@ Hooks.on("createChatMessage", message => { onSaveMessage(message); });
 export function hasEvasion(actor, ability) {
   if ( !actor || actor.statuses?.has("incapacitated") ) return false;
   return (actor.appliedEffects ?? []).some(e => (e.getFlag?.(MODULE_ID, "evasion") ?? []).includes(ability));
+}
+
+/**
+ * Is this item's effect magical (for Magic Resistance): a spell, a magic item (it has a rarity), or anything with the
+ * Magical property (dnd5e `mgc`: magical monster features, magic weapons)?
+ */
+export function isMagicalSource(item) {
+  if ( !item ) return false;
+  if ( item.type === "spell" ) return true;
+  if ( item.system?.rarity ) return true;
+  const props = item.system?.properties;
+  return !!(props?.has?.("mgc") ?? props?.includes?.("mgc"));
+}
+
+/** Effect rule `saveAdvantageVsMagic` (Magic Resistance): advantage on a save whose source item is magical. */
+export function magicSaveAdvantage(actor, item) {
+  if ( !isMagicalSource(item) ) return false;
+  return (actor?.appliedEffects ?? []).some(e => e.getFlag?.(MODULE_ID, "saveAdvantageVsMagic"));
 }
 
 /**
@@ -488,7 +506,8 @@ Hooks.on("dnd5e.postUseActivity", (activity, usageConfig) => {
   // filter on the weapon (Creatures.itemFilterData: identifier, bonds…) — only attacks with matching weapons count and
   // the follow-ups use them (Thirsting Blade: the pact weapon only).
   const passes = (rule, item) => !rule.item?.length || dnd5e.Filter.performCheck(Creatures.itemFilterData(item), rule.item);
-  const rules = (actor.appliedEffects ?? []).map(e => e.getFlag(MODULE_ID, "extraAttack")).filter(r => (r?.count > 0) && passes(r, activity.item));
+  const rules = (actor.appliedEffects ?? []).map(e => ({ ...(e.getFlag(MODULE_ID, "extraAttack") ?? {}), name: e.name }))
+    .filter(r => (r.count > 0) && passes(r, activity.item));
   const rule = rules.sort((a, b) => b.count - a.count)[0];
   // Variant (setting grappleFollowThrough): after a Grapple, Swing / Hurl may follow for free (activity flag freeFollowUp).
   const free = followThroughOptions(activity);
@@ -510,7 +529,7 @@ Hooks.on("dnd5e.postUseActivity", (activity, usageConfig) => {
   const since = Date.now();
   const freeAfter = free.length ? waitFor(() => tethersBy(actor).some(e => (e._stats?.createdTime ?? 0) >= since - 2000),
     ((Number(deps.setting?.("reactionTimeout")) || 30) + 10) * 1000) : null;
-  setTimeout(() => followUpAttacks(actor, { count: extra, activities, label: extra ? "Extra Attack" : activity.name, free, freeAfter }), 1500);
+  setTimeout(() => followUpAttacks(actor, { count: extra, activities, label: extra ? (rule?.name || "Extra Attack") : activity.name, free, freeAfter }), 1500);
 });
 
 // Runs synchronously first: where the workflow takes over, dnd5e's own follow-up roll (attack dialog, save damage) is
