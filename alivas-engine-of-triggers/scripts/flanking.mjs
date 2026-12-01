@@ -33,9 +33,6 @@
 import { opt } from "./settings.mjs";
 import * as Creatures from "./creatures.mjs";
 
-/** Statuses that stop a creature from flanking (Incapacitated and what implies it, or death). */
-const INCAPACITATED = ["incapacitated", "paralyzed", "petrified", "stunned", "unconscious", "dead"];
-
 /**
  * Which of the eight regions around a rectangle a cell lies in.
  * @param {{i:number,j:number}} cell
@@ -70,13 +67,12 @@ export function flankingCells(attackerCells, allyCells, targetCells) {
 }
 
 /**
- * Is a token's creature unable to take part (Incapacitated or dead)?
+ * Is a token's creature unable to take part (Incapacitated, dead, at 0 HP or Defeated)?
  * @param {TokenDocument} tokenDoc
  * @returns {boolean}
  */
 function incapacitated(tokenDoc) {
-  const statuses = tokenDoc.actor?.statuses;
-  return !!statuses && INCAPACITATED.some(s => statuses.has(s));
+  return Creatures.outOfFight(tokenDoc.actor, tokenDoc);
 }
 
 /**
@@ -108,13 +104,29 @@ export function isFlanking(attackerToken, targetToken) {
   const attackerCells = cellsOf(attackerToken);
   if ( !targetCells.length || !attackerCells.length ) return false;
 
-  for ( const ally of scene.tokens ) {
-    if ( (ally === attackerToken) || (ally === targetToken) || ally.hidden || !ally.actor ) continue;
-    if ( Creatures.relation(attacker, ally.actor, scene) !== "ally" ) continue;
-    if ( incapacitated(ally) || !Creatures.canSee(ally, targetToken) ) continue;
-    if ( flankingCells(attackerCells, cellsOf(ally), targetCells) ) return true;
-  }
-  return false;
+  return scene.tokens.some(ally => (ally !== attackerToken) && flankPartner(attacker, attackerCells, ally, targetToken, targetCells));
+}
+
+/** Is this ally on the far side of the target from the attacker, and able to take part? */
+function flankPartner(attacker, attackerCells, ally, targetToken, targetCells) {
+  const scene = targetToken.parent;
+  if ( (ally === targetToken) || ally.hidden || !ally.actor ) return false;
+  if ( Creatures.relation(attacker, ally.actor, scene) !== "ally" ) return false;
+  if ( incapacitated(ally) || !Creatures.canSee(ally, targetToken) ) return false;
+  return flankingCells(attackerCells, cellsOf(ally), targetCells);
+}
+
+/**
+ * The allies flanking a target together with the attacker (non-surround variants), or none.
+ * @param {TokenDocument} attackerToken
+ * @param {TokenDocument} targetToken
+ * @returns {TokenDocument[]}
+ */
+export function flankPartners(attackerToken, targetToken) {
+  if ( !isFlanking(attackerToken, targetToken) ) return [];
+  const targetCells = cellsOf(targetToken), attackerCells = cellsOf(attackerToken);
+  return targetToken.parent.tokens.filter(ally => (ally !== attackerToken)
+    && flankPartner(attackerToken.actor, attackerCells, ally, targetToken, targetCells));
 }
 
 /* -------------------------------------------- */
@@ -207,6 +219,26 @@ function meleeReach(actor) {
  * @returns {TokenDocument[]}
  */
 export function flankersOf(targetToken) {
+  const threatening = threateningOf(targetToken);
+  if ( threatening.length < 2 ) return [];
+  const scene = targetToken.parent;
+  const box = boxFt(targetToken);
+  const centres = threatening.map(t => centre(boxFt(t)));
+  for ( let i = 0; i < centres.length; i++ ) {
+    for ( let j = i + 1; j < centres.length; j++ ) {
+      if ( oppositeSides(centres[i], centres[j], box, scene.grid.distance / 5) ) return threatening;
+    }
+  }
+  return [];
+}
+
+/**
+ * The opponents threatening a creature under the "surround" variant, flanking or not: each can see it, isn't out of
+ * the fight and has it within the reach of a melee weapon it wields.
+ * @param {TokenDocument} targetToken
+ * @returns {TokenDocument[]}
+ */
+export function threateningOf(targetToken) {
   const scene = targetToken?.parent;
   const target = targetToken?.actor;
   if ( !scene || !target ) return [];
@@ -219,15 +251,7 @@ export function flankersOf(targetToken) {
     if ( !reach || (distance3d(t, targetToken) > reach) ) continue;
     threatening.push(t);
   }
-  if ( threatening.length < 2 ) return [];
-  const box = boxFt(targetToken);
-  const centres = threatening.map(t => centre(boxFt(t)));
-  for ( let i = 0; i < centres.length; i++ ) {
-    for ( let j = i + 1; j < centres.length; j++ ) {
-      if ( oppositeSides(centres[i], centres[j], box, scene.grid.distance / 5) ) return threatening;
-    }
-  }
-  return [];
+  return threatening;
 }
 
 /**
@@ -381,10 +405,110 @@ function onPreRollAttack(config, dialog, message) {
   if ( message?.data ) message.data.flavor = `${message.data.flavor ?? ""} (flanking)`;
 }
 
+/* -------------------------------------------- */
+/*  Display: who counts                         */
+/* -------------------------------------------- */
+
+/*
+ * Setting flankingDisplay: while this user targets exactly one creature, lines on the map (this client only) join the
+ * target to everyone who counts toward flanking it, with a label over it.
+ *   Surround: each opponent threatening it, gold when it is flanked and grey while it isn't (no two on opposite
+ *             sides); ranged attackers adding to it (flankingRanged) in blue. Label "Flanked +N" (N for the selected
+ *             token's attack, capped by its Proficiency Bonus; with no selected opponent, the uncapped count) or
+ *             "Not flanked".
+ *   Other variants: the selected token and the allies flanking with it, gold. Label "Flanking".
+ * Redrawn when targets, selection, tokens, effects, items or HP change.
+ */
+let overlay = null;
+let redrawQueued = false;
+
+const COLOURS = { flank: 0xf2c94c, idle: 0x9a9a9a, ranged: 0x5aa9ff };
+
+function queueRedraw() {
+  if ( redrawQueued ) return;
+  redrawQueued = true;
+  requestAnimationFrame(() => { redrawQueued = false; drawOverlay(); });
+}
+
+function clearOverlay() {
+  if ( overlay && !overlay.destroyed ) overlay.destroy({ children: true });
+  overlay = null;
+}
+
+/**
+ * What the display shows for a target.
+ * @param {TokenDocument} targetToken
+ * @param {TokenDocument|null} attackerToken  The user's selected token, if any.
+ * @returns {{lines: {from: TokenDocument, colour: number}[], label: string}|null}
+ */
+export function flankDisplayFor(targetToken, attackerToken) {
+  const mode = opt("flanking");
+  if ( !mode || (mode === "off") || !targetToken?.actor ) return null;
+  if ( mode === "surround" ) {
+    const threatening = threateningOf(targetToken);
+    const flanked = flankersOf(targetToken).length > 0;
+    const ranged = (flanked && opt("flankingRanged")) ? rangedContributors(targetToken).filter(t => !threatening.includes(t)) : [];
+    if ( !threatening.length ) return null;
+    const lines = [...threatening.map(t => ({ from: t, colour: flanked ? COLOURS.flank : COLOURS.idle })),
+      ...ranged.map(t => ({ from: t, colour: COLOURS.ranged }))];
+    let label = "Not flanked";
+    if ( flanked ) {
+      const opponent = attackerToken && (Creatures.relation(attackerToken.actor, targetToken.actor, targetToken.parent) === "enemy");
+      label = `Flanked +${opponent ? surroundBonus(attackerToken, targetToken) : (threatening.length + ranged.length)}`;
+    }
+    return { lines, label };
+  }
+  if ( !attackerToken ) return null;
+  const partners = flankPartners(attackerToken, targetToken);
+  if ( !partners.length ) return null;
+  return { lines: [attackerToken, ...partners].map(t => ({ from: t, colour: COLOURS.flank })), label: "Flanking" };
+}
+
+function drawOverlay() {
+  clearOverlay();
+  if ( !canvas?.ready || !opt("flankingDisplay") ) return;
+  const targets = Array.from(game.user.targets ?? []);
+  if ( targets.length !== 1 ) return;
+  const target = targets[0];
+  const attacker = canvas.tokens.controlled.find(t => t !== target)?.document ?? null;
+  let show = null;
+  try { show = flankDisplayFor(target.document, attacker); } catch(err) { console.error(`${MODULE_ID} | flanking display`, err); }
+  if ( !show ) return;
+  overlay = new PIXI.Container();
+  overlay.eventMode = "none";
+  const g = overlay.addChild(new PIXI.Graphics());
+  const to = target.center;
+  const w = Math.max(3, canvas.dimensions.size / 25);
+  for ( const { from, colour } of show.lines ) {
+    const c = from.object?.center;
+    if ( !c ) continue;
+    g.lineStyle({ width: w, color: colour, alpha: 0.85, cap: "round" });
+    g.moveTo(c.x, c.y).lineTo(to.x, to.y);
+    g.lineStyle(0);
+    g.beginFill(colour, 0.85).drawCircle(c.x, c.y, w * 2).endFill();
+  }
+  const style = CONFIG.canvasTextStyle.clone();
+  style.fontSize = Math.max(18, Math.round(canvas.dimensions.size / 4));
+  const text = overlay.addChild(new foundry.canvas.containers.PreciseText(show.label, style));
+  text.anchor.set(0.5, 1);
+  text.position.set(to.x, target.y - 4);
+  canvas.interface.addChild(overlay);
+}
+
 /** Register the flanking hook (called once from main.mjs during init). */
 export function registerFlanking() {
   Hooks.on("dnd5e.preRollAttackV2", onPreRollAttack);
   Hooks.on("dnd5e.rollAttackV2", onRollAttack);
   Hooks.on("combatTurnChange", onTurnChange);
   Hooks.on("deleteCombat", clearRangedFlank);
+  // Display (this client only).
+  Hooks.on("canvasReady", queueRedraw);
+  Hooks.on("canvasTearDown", clearOverlay);
+  Hooks.on("targetToken", user => { if ( user === game.user ) queueRedraw(); });
+  Hooks.on("controlToken", queueRedraw);
+  Hooks.on("sightRefresh", queueRedraw);   // sight checks after a move only settle once vision is recomputed
+  Hooks.on("refreshToken", (token, flags) => { if ( flags?.refreshPosition || flags?.refreshSize ) queueRedraw(); });
+  for ( const hook of ["updateToken", "createToken", "deleteToken", "updateActor", "createActiveEffect", "deleteActiveEffect",
+    "updateActiveEffect", "updateCombatant", "createItem", "updateItem", "deleteItem", "updateScene"] ) Hooks.on(hook, queueRedraw);
+  Hooks.on("updateSetting", setting => { if ( String(setting.key ?? "").startsWith(`${MODULE_ID}.flanking`) ) queueRedraw(); });
 }

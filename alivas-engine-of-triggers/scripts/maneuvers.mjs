@@ -68,7 +68,7 @@ export function initManeuvers(d) {
 /** A creature's size as a number (Tiny 0 … Gargantuan 5); with swarm, a swarm counts as its members' size. */
 const sizeOf = (actor, swarm=false) => CONFIG.DND5E.actorSizes[(swarm && actor?.system?.details?.type?.swarm) || actor?.system?.traits?.size]?.numerical ?? 2;
 export const sizeDiff = (user, target) => sizeOf(target) - sizeOf(user);
-const isIncapacitated = actor => INCAPACITATING.some(s => actor?.statuses?.has(s));
+const isIncapacitated = actor => Creatures.outOfFight(actor);
 const tokenDoc = actor => Creatures.tokenFor(actor);
 
 /** The tokens (placeables) other than the mover occupying a grid space {i, j}. */
@@ -167,9 +167,38 @@ function checkTethers(actor) {
   tetherTimers.set(key, setTimeout(() => { tetherTimers.delete(key); checkTethersNow(actor); }, 800));
 }
 
+/**
+ * Grappled conditions a creature gave with its own attacks or features (a monster's "the target has the Grappled
+ * condition", not an engine tether): the effect grants Grappled and its origin is that creature's item. They end when
+ * the creature is out of the fight (dead, 0 HP, Incapacitated, Defeated) or its token is gone — 2024 Grappled: the
+ * grapple ends if the grappler has the Incapacitated condition. Lead GM.
+ * @param {Actor5e} actor
+ * @param {Scene} scene
+ * @param {string} why
+ */
+async function endHoldsOf(actor, scene, why) {
+  if ( !Creatures.isLeadGM() || !actor || !scene ) return;
+  return endHoldsFrom(`${actor.uuid}.`, null, scene, why);
+}
+
+/** End the Grappled effects whose origin starts with this prefix, and the tethers held by this token uuid. */
+async function endHoldsFrom(prefix, holderTokenUuid, scene, why) {
+  for ( const t of scene.tokens ) {
+    for ( const e of t.actor?.effects ?? [] ) {
+      const source = e.getFlag(MODULE_ID, "tether")?.source;
+      if ( source ) {
+        if ( holderTokenUuid && (source === holderTokenUuid) ) await endTether(e, why);
+        continue;
+      }
+      if ( e.statuses?.has("grappled") && String(e.origin ?? "").startsWith(prefix) ) await endTether(e, why);
+    }
+  }
+}
+
 /** Check every tether a creature is part of (after moves and status changes). Lead GM. */
 async function checkTethersNow(actor) {
   if ( !Creatures.isLeadGM() || !actor ) return;
+  if ( isIncapacitated(actor) ) await endHoldsOf(actor, tokenDoc(actor)?.parent, `${actor.name} can't hold on any more`);
   const effects = [...tethersOn(actor), ...tethersBy(actor)];
   for ( const e of effects ) {
     const t = e.getFlag(MODULE_ID, "tether");
@@ -499,6 +528,19 @@ export function registerManeuverHooks() {
   const onEffect = effect => { if ( effect.parent?.documentName === "Actor" ) checkTethers(effect.parent); };
   Hooks.on("createActiveEffect", onEffect);
   Hooks.on("updateActiveEffect", onEffect);
+  // Dropping to 0 HP (a monster nobody marked dead) or being marked Defeated ends its holds.
+  Hooks.on("updateActor", (actor, change) => {
+    if ( foundry.utils.hasProperty(change, "system.attributes.hp") ) checkTethers(actor);
+  });
+  Hooks.on("updateCombatant", (combatant, change) => {
+    if ( ("defeated" in change) && combatant.actor ) checkTethers(combatant.actor);
+  });
+  // A token removed from the scene lets go of everything it held.
+  Hooks.on("deleteToken", tokenDocument => {
+    if ( !Creatures.isLeadGM() || !tokenDocument.parent ) return;
+    const actorUuid = tokenDocument.actorLink ? `Actor.${tokenDocument.actorId}` : `${tokenDocument.uuid}.Actor.${tokenDocument.actorId}`;
+    endHoldsFrom(`${actorUuid}.`, tokenDocument.uuid, tokenDocument.parent, `${tokenDocument.name} is gone`);
+  });
 
   // Requirements before an activity is used.
   Hooks.on("dnd5e.preUseActivity", activity => {

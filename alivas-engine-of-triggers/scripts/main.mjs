@@ -1637,9 +1637,16 @@ Hooks.once("setup", () => {
     if ( !proto || patchedUse.has(proto) ) continue;
     patchedUse.add(proto);
     const use = proto.use;
+    // A spell cast as a reaction (Counterspell, Shield) opens the window too: it can itself be countered. Then its
+    // reaction is spent (useOption took it) and usage[MODULE_ID].state.countered tells useOption to keep it spent.
+    // usage[MODULE_ID].noCounter skips the window (an engine-internal use that isn't a cast).
     proto.use = async function(usage={}, dialog={}, message={}) {
-      if ( setting("reactions") && (this.item?.type === "spell") && !usage?.[MODULE_ID]?.reacted ) {
-        if ( await Reactions.spellCast(this) ) return;
+      const own = usage?.[MODULE_ID];
+      if ( setting("reactions") && (this.item?.type === "spell") && !own?.noCounter ) {
+        if ( await Reactions.spellCast(this) ) {
+          if ( own?.state ) own.state.countered = true;
+          return;
+        }
       }
       return use.call(this, usage, dialog, message);
     };
@@ -2088,13 +2095,14 @@ function damageOptions(activityUuid, messageId, pipeline=false) {
 }
 
 /**
- * One-time move to the 0.11.1 player defaults (lead GM): a world still holding the OLD defaults for players' attacks
+ * One-time moves to new defaults (lead GM). 0.11.1 (step 1): a world still holding the OLD defaults for players' attacks
  * ("full") and saves ("auto") — stored when the settings window was saved — gets the new ones ("damage": players roll
  * their attacks, damage on a hit is applied; "apply": targets roll their saves from the card, results applied).
- * Anything else a GM chose is left alone. Runs once per world; the GM is told what changed.
+ * Step 2 (2026-12): a reaction timeout still at the old default 30 s becomes 10 s.
+ * Anything else a GM chose is left alone. Each step runs once per world; the GM is told what changed.
  */
 Hooks.once("ready", async () => {
-  if ( !Creatures.isLeadGM() || (setting("defaultsApplied") >= 1) ) return;
+  if ( !Creatures.isLeadGM() || (setting("defaultsApplied") >= 2) ) return;
   // The stored value as written (Foundry keeps it JSON-encoded in the source: "\"full\"").
   const stored = key => {
     const doc = game.settings.storage.get("world").find(s => s.key === `${MODULE_ID}.${key}`);
@@ -2102,11 +2110,15 @@ Hooks.once("ready", async () => {
     try { return (typeof raw === "string") ? JSON.parse(raw) : raw; } catch(err) { return raw; }
   };
   const changed = [];
-  if ( stored("wfAttackPC") === "full" ) { await game.settings.set(MODULE_ID, "wfAttackPC", "damage"); changed.push("players roll their own attacks (damage on a hit is still applied)"); }
-  if ( stored("wfSavePC") === "auto" ) { await game.settings.set(MODULE_ID, "wfSavePC", "apply"); changed.push("the targets of players' save spells roll from the card (damage and effects still applied)"); }
-  await game.settings.set(MODULE_ID, "defaultsApplied", 1);
+  if ( setting("defaultsApplied") < 1 ) {
+    if ( stored("wfAttackPC") === "full" ) { await game.settings.set(MODULE_ID, "wfAttackPC", "damage"); changed.push("players roll their own attacks (damage on a hit is still applied)"); }
+    if ( stored("wfSavePC") === "auto" ) { await game.settings.set(MODULE_ID, "wfSavePC", "apply"); changed.push("the targets of players' save spells roll from the card (damage and effects still applied)"); }
+  }
+  // Step 2: reaction popups time out after 10 s (was 30 s); a world still on the old default gets the new one.
+  if ( Number(stored("reactionTimeout")) === 30 ) { await game.settings.set(MODULE_ID, "reactionTimeout", 10); changed.push("reaction popups skip after 10 seconds (was 30)"); }
+  await game.settings.set(MODULE_ID, "defaultsApplied", 2);
   if ( changed.length ) ChatMessage.implementation.create({ whisper: game.users.filter(u => u.isGM).map(u => u.id),
-    content: `<p><strong>Alivas's Engine</strong>: new defaults applied — ${changed.join("; ")}. Change them in Automation settings → Rolling and resolving.</p>` });
+    content: `<p><strong>Alivas's Engine</strong>: new defaults applied — ${changed.join("; ")}. Change them in the module's settings.</p>` });
 });
 
 Hooks.once("ready", () => {
@@ -3179,8 +3191,8 @@ Hooks.once("init", () => {
   });
   game.settings.register(MODULE_ID, "reactionTimeout", {
     name: "Reaction popup timeout (seconds)",
-    hint: "Unanswered reaction popups skip automatically after this long. 0 = wait indefinitely.",
-    scope: "world", config: true, type: Number, default: 30, range: { min: 0, max: 300, step: 5 }
+    hint: "Unanswered reaction popups skip automatically after this long (a bar along the top of the popup empties). 0 = wait indefinitely.",
+    scope: "world", config: true, type: Number, default: 10, range: { min: 0, max: 300, step: 5 }
   });
   game.settings.register(MODULE_ID, "opportunityAttacks", {
     name: "Opportunity Attack popups",

@@ -366,12 +366,17 @@
       ]
     },
     "alivas-box-of-triggers": {
-      "version": 1,
+      "version": 2,
       "match": [
         {
           "type": "feat",
           "identifier": "sneak-attack",
           "book": "PHB 2024"
+        },
+        {
+          "type": "feat",
+          "identifier": "sneak-attack",
+          "book": "SRD 5.2"
         }
       ]
     }

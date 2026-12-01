@@ -1,9 +1,12 @@
 /**
  * Alivas's Engine of Triggers — reactions.
  *
- * Reaction WINDOWS are moments in play where a creature may react. When one opens, each creature with an eligible
- * reaction gets a popup (sent to its connected player, otherwise the GM) listing what it can do right now, plus
- * "Skip". The game waits for each answer (or the timeout) before the moment resolves.
+ * Reaction WINDOWS are moments in play where a creature may react. When one opens, every creature with an eligible
+ * reaction gets a popup at the same time (sent to its connected player, otherwise the GM) listing what it can do right
+ * now, plus "Skip"; a bar along its top empties over the timeout. When all have answered, the chosen reactions are used
+ * one at a time in order (see resolveInOrder): one that's no longer needed (the attack already misses) isn't used and
+ * costs nothing. A popup's "Remember my answer" box (off by default) keeps the answer for that reaction and that other
+ * creature (see "Remembered answers"); right-click the actor (directory) or its token to reset.
  *
  * Windows
  *   hitBy           an attack roll hits a creature                    subject = the creature hit
@@ -81,7 +84,7 @@
 
 import {
   itemFilterData, alliancesOn, tokenFor, distanceFt, canSee, relation, controllerOf, lowestSlot, selectCreatures, giveEffect, describeSelector, isLeadGM,
-  runAs, HANDLERS, displaceToken
+  runAs, HANDLERS, displaceToken, outOfFight
 } from "./creatures.mjs";
 
 export { tokenFor, distanceFt, canSee };
@@ -89,9 +92,6 @@ export { tokenFor, distanceFt, canSee };
 const MODULE_ID = "alivas-engine-of-triggers";
 const SOCKET = `module.${MODULE_ID}`;
 const setting = key => game.settings.get(MODULE_ID, key);
-
-/** Statuses that prevent reactions. */
-const NO_REACT = ["dead", "incapacitated", "paralyzed", "petrified", "stunned", "unconscious"];
 
 /** Remote prompts waiting for an answer: requestId → resolve. */
 const pending = new Map();
@@ -115,8 +115,20 @@ function combatantFor(actor, scene) {
 /** Has the creature used its reaction since the start of its turn? Tracked in combat only. */
 export function reactionUsed(actor) {
   const combatant = combatantFor(actor);
-  // A creature delaying its turn has no reaction until it returns (delay.mjs).
-  return !!combatant?.getFlag(MODULE_ID, "reactionUsed") || !!combatant?.getFlag(MODULE_ID, "delayed");
+  // A creature delaying its turn has no reaction until it returns (delay.mjs). A creature in the middle of using its
+  // reaction on this client (its Counterspell being cast) has none either.
+  return holding.has(actor.uuid) || !!combatant?.getFlag(MODULE_ID, "reactionUsed") || !!combatant?.getFlag(MODULE_ID, "delayed");
+}
+
+/** Creatures using their reaction on this client right now (useOption): uuid. */
+const holding = new Set();
+
+/** Give a reaction back (a reaction that was cancelled before it happened). The GM does the update if this user can't. */
+async function unmarkReactionUsed(actor) {
+  const combatant = combatantFor(actor);
+  if ( !combatant?.getFlag(MODULE_ID, "reactionUsed") ) return;
+  if ( combatant.isOwner ) return combatant.unsetFlag(MODULE_ID, "reactionUsed");
+  game.socket.emit(SOCKET, { type: "unmarkReaction", actorUuid: actor.uuid });
 }
 
 /** Mark the reaction as used. The GM does the update if this user can't. */
@@ -168,7 +180,7 @@ function declaredActivity(item, decl) {
  * @returns {{option: object, outcome: object, label: string}[]}
  */
 function eligible(actor, window, ctx) {
-  if ( !actor || NO_REACT.some(s => actor.statuses?.has(s)) ) return [];
+  if ( !actor || outOfFight(actor, tokenFor(actor, ctx.scene)) ) return [];
   const noReaction = reactionUsed(actor) || actor.appliedEffects?.some(e => e.getFlag(MODULE_ID, "noReactions"));
   const out = [];
   for ( const item of actor.items ) {
@@ -229,7 +241,7 @@ function allyNear(target, attacker, scene) {
   const hostileToTarget = t => alliancesOn() ? (relation(attacker, t.actor, scene) === "ally")
     : ((t.disposition !== tt.disposition) && (t.disposition !== CONST.TOKEN_DISPOSITIONS.NEUTRAL));
   return scene.tokens.some(t => t.actor && (t.id !== tt.id) && (t.actor.uuid !== attacker.uuid) && hostileToTarget(t)
-    && !["incapacitated", "unconscious", "dead"].some(s => t.actor.statuses?.has(s)) && (distanceFt(t, tt) <= 5));
+    && !outOfFight(t.actor, t) && (distanceFt(t, tt) <= 5));
 }
 
 /** "combat:round:turn" of the running combat this creature is in, or null out of combat. */
@@ -245,11 +257,21 @@ async function markTurn(actor, option) {
   if ( item ) await item.setFlag(MODULE_ID, `usedTurn.${option.decl}`, turn);
 }
 
-/** Creatures that could react on a scene: everyone in a started combat, then other tokens on the scene. */
+/** A combat's combatants in initiative order, starting with the one whose turn it is. */
+function initiativeOrder(combat) {
+  const turns = combat?.turns ?? [];
+  const i = Math.max(0, Number(combat?.turn) || 0);
+  return [...turns.slice(i), ...turns.slice(0, i)];
+}
+
+/**
+ * Creatures that could react on a scene: everyone in a started combat, in initiative order from the current turn
+ * (the default order reactions resolve in), then other tokens on the scene.
+ */
 function candidates(scene) {
   const seen = new Map();
   for ( const combat of game.combats.filter(c => c.started) ) {
-    for ( const cb of combat.combatants ) if ( cb.actor && (!scene || cb.token?.parent === scene) ) seen.set(cb.actor.uuid, cb.actor);
+    for ( const cb of initiativeOrder(combat) ) if ( cb.actor && (!scene || cb.token?.parent === scene) ) seen.set(cb.actor.uuid, cb.actor);
   }
   for ( const t of scene?.tokens ?? [] ) if ( t.actor && !seen.has(t.actor.uuid) ) seen.set(t.actor.uuid, t.actor);
   return Array.from(seen.values());
@@ -260,53 +282,228 @@ function candidates(scene) {
 /* -------------------------------------------- */
 
 /**
- * Ask a creature's controller to choose. Resolves { choice, used } — choice is an option id or "skip". A chosen
- * reaction's activity is used on the controller's client before it answers.
+ * Ask a creature's controller to choose, then use the chosen reaction there. Resolves { choice, used, castLevel } —
+ * choice is an option id or "skip". For a single creature; a window with several reactors asks them all at once
+ * (askAll) and uses the answers in order (useChosen).
  * @param {Actor5e} actor
  * @param {string} situation  HTML describing the moment.
  * @param {object[]} options  { id, label, detail?, itemId, activityId, configure?, targetUuid?, rollAttack? }
+ * @param {object} [ctx]
+ * @param {Actor5e} [ctx.counterpart]  The other creature in the moment (remembered answers are per reaction and
+ *                                     counterpart; without one nothing is remembered).
  */
-export async function ask(actor, situation, options) {
+export async function ask(actor, situation, options, { counterpart=null }={}) {
+  const { choice } = await askChoice(actor, situation, options, { counterpart });
+  if ( !choice || (choice === "skip") ) return { choice: "skip" };
+  return useChosen(actor, options.find(o => o.id === choice));
+}
+
+/* -------------------------------------------- */
+/*  Remembered answers                          */
+/* -------------------------------------------- */
+
+/*
+ * A popup's "Remember my answer" box (off by default) stores the answer on the REACTOR, per reaction option and
+ * counterpart (the other creature in the moment: the attacker for hitBy, the creature hit for hitting, the mover for
+ * an Opportunity Attack, the caster for spellCast…): Skip stores "skip" for every option offered; picking one stores
+ * "use" for it. Next time that pair comes up, a "skip" option isn't offered and a "use" option is taken without a
+ * popup. Flag `reactionMemory`: [{ who: counterpart uuid, whoName, option: option id, label, answer }]. Cleared with
+ * "Reset reaction defaults" (actor directory or Token HUD).
+ */
+export const memoryOf = actor => actor?.getFlag(MODULE_ID, "reactionMemory") ?? [];
+
+/** Options left after remembered skips, and a remembered "use" option if any. */
+function applyMemory(actor, counterpart, options) {
+  if ( !counterpart ) return { options, auto: null };
+  const mine = memoryOf(actor).filter(m => m.who === counterpart.uuid);
+  if ( !mine.length ) return { options, auto: null };
+  const answer = id => mine.find(m => m.option === id)?.answer;
+  return { options: options.filter(o => answer(o.id) !== "skip"), auto: options.find(o => answer(o.id) === "use") ?? null };
+}
+
+/** Store an answer (on the controller's client, which owns the reactor). */
+async function remember(actor, counterpart, options, choice) {
+  if ( !actor?.isOwner || !counterpart?.uuid ) return;
+  const picked = options.filter(o => (choice === "skip") || (o.id === choice));
+  const keep = memoryOf(actor).filter(m => !((m.who === counterpart.uuid) && picked.some(o => o.id === m.option)));
+  const add = picked.map(o => ({ who: counterpart.uuid, whoName: counterpart.name, option: o.id, label: o.label,
+    answer: choice === "skip" ? "skip" : "use" }));
+  await actor.setFlag(MODULE_ID, "reactionMemory", [...keep, ...add]);
+}
+
+/** Forget every remembered answer of this creature. */
+export async function resetMemory(actor) {
+  if ( !actor?.isOwner || !memoryOf(actor).length ) return false;
+  await actor.unsetFlag(MODULE_ID, "reactionMemory");
+  return true;
+}
+
+/* -------------------------------------------- */
+/*  Asking                                      */
+/* -------------------------------------------- */
+
+/**
+ * Ask one creature's controller to choose (nothing is used yet). Remembered answers apply first: no popup when every
+ * option is remembered as skipped, or one as used.
+ * @returns {Promise<{choice: string, remembered?: boolean, timedOut?: boolean}>}
+ */
+export async function askChoice(actor, situation, options, { counterpart=null }={}) {
+  const left = applyMemory(actor, counterpart, options);
+  if ( left.auto ) return { choice: left.auto.id, remembered: true };
+  if ( !left.options.length ) return { choice: "skip", remembered: true };
   const user = controllerOf(actor);
   if ( !user ) return { choice: "skip" };
-  if ( (user === game.user) || (user.isGM && game.user.isGM) ) return showPrompt(actor.uuid, situation, options);
-  const requestId = foundry.utils.randomID();
+  const who = counterpart ? { uuid: counterpart.uuid, name: counterpart.name } : null;
+  if ( (user === game.user) || (user.isGM && game.user.isGM) ) return promptChoice(actor.uuid, situation, left.options, who);
   const timeoutMs = (setting("reactionTimeout") || 0) * 1000;
+  return request(user, { type: "reactionPrompt", actorUuid: actor.uuid, situation, options: left.options, counterpart: who },
+    timeoutMs ? timeoutMs + 3000 : 0, { choice: "skip", timedOut: true });
+}
+
+/**
+ * Ask several creatures at once: every popup goes out together; resolves when all have answered (or timed out).
+ * @param {{reactor: Actor5e, situation: string, options: object[], counterpart?: Actor5e}[]} entries  In resolution order.
+ * @returns {Promise<object[]>}  The same entries, each with `choice`.
+ */
+export async function askAll(entries) {
+  const answers = await Promise.all(entries.map(e => askChoice(e.reactor, e.situation, e.options, { counterpart: e.counterpart })
+    .catch(err => { console.error(`${MODULE_ID} | reaction prompt failed`, err); return { choice: "skip" }; })));
+  return entries.map((e, i) => ({ ...e, choice: answers[i]?.choice ?? "skip" }));
+}
+
+/**
+ * Use a chosen reaction on its controller's client (its activity, dialogs, slot). Resolves { choice, used, castLevel },
+ * choice "skip" when it couldn't be used.
+ */
+export async function useChosen(actor, option) {
+  if ( !actor || !option ) return { choice: "skip" };
+  const user = controllerOf(actor);
+  if ( !user ) return { choice: "skip" };
+  if ( (user === game.user) || (user.isGM && game.user.isGM) ) return useOption(actor.uuid, option);
+  // Using can open dnd5e's own dialogs (slot level): a generous wait, not the popup timeout.
+  return request(user, { type: "reactionUse", actorUuid: actor.uuid, option }, 120000, { choice: "skip", timedOut: true });
+}
+
+/** Send a request to one user and wait for its "reactionResponse" (or the fallback after timeoutMs; 0 = no limit). */
+function request(user, data, timeoutMs, fallback) {
+  const requestId = foundry.utils.randomID();
   return new Promise(resolve => {
     pending.set(requestId, resolve);
-    game.socket.emit(SOCKET, { type: "reactionPrompt", requestId, userId: user.id, actorUuid: actor.uuid, situation, options });
-    if ( timeoutMs ) setTimeout(() => {
-      if ( pending.delete(requestId) ) resolve({ choice: "skip", timedOut: true });
-    }, timeoutMs + 3000);
+    game.socket.emit(SOCKET, { ...data, requestId, userId: user.id });
+    if ( timeoutMs ) setTimeout(() => { if ( pending.delete(requestId) ) resolve(fallback); }, timeoutMs);
   });
 }
 
-/** Show the popup on this client; if a reaction is chosen, use its activity here. */
-async function showPrompt(actorUuid, situation, options) {
+/** Reaction popups open on this client right now (to cascade them). */
+let openPrompts = 0;
+
+/** A bar along the top of a popup that empties over `seconds`. */
+function addTimerBar(dialog, seconds) {
+  if ( !seconds || !dialog?.element ) return;
+  const bar = document.createElement("div");
+  bar.className = "aet-reaction-timer";
+  bar.innerHTML = `<div style="animation-duration: ${seconds}s"></div>`;
+  dialog.element.prepend(bar);
+}
+
+/** The draining bar's style, added once. */
+function ensureStyle() {
+  if ( document.getElementById("aet-reaction-style") ) return;
+  const style = document.createElement("style");
+  style.id = "aet-reaction-style";
+  style.textContent = `
+    .aet-reaction-timer { position: absolute; top: 0; left: 0; right: 0; height: 5px; z-index: 2; pointer-events: none;
+      background: rgba(0, 0, 0, 0.35); border-radius: 6px 6px 0 0; overflow: hidden; }
+    .aet-reaction-timer > div { height: 100%; width: 100%; transform-origin: left center;
+      background: linear-gradient(90deg, #e0503a, #f2c94c 35%, #6fcf6f); animation: aet-reaction-drain linear forwards; }
+    @keyframes aet-reaction-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+    .aet-reaction-order { list-style: decimal inside; padding: 0; margin: 0.5em 0; }
+    .aet-reaction-order li { display: flex; align-items: center; gap: 0.4em; padding: 0.2em 0; }
+    .aet-reaction-order li span { flex: 1; }
+    .aet-reaction-order li button { flex: 0 0 2em; height: 1.8em; line-height: 1; padding: 0; }
+    .aet-reaction-remember { display: flex; align-items: center; gap: 0.4em; margin-top: 0.5em; font-size: var(--font-size-12, 12px); }`;
+  document.head.append(style);
+}
+
+/**
+ * Show the popup on this client. Resolves { choice } (nothing is used here). With a counterpart, a "Remember my answer"
+ * box stores the answer when ticked. A bar along the top empties over the timeout.
+ */
+async function promptChoice(actorUuid, situation, options, counterpart=null) {
   const actor = fromUuidSync(actorUuid);
   if ( !actor ) return { choice: "skip" };
   const timeoutS = setting("reactionTimeout") || 0;
   const { DialogV2 } = foundry.applications.api;
+  const esc = foundry.utils.escapeHTML;
   const buttons = [
     ...options.map(o => ({ action: o.id, label: o.label, icon: "fa-solid fa-bolt" })),
     { action: "skip", label: "Skip — continue without reacting", icon: "fa-solid fa-forward", default: true }
   ];
   const details = options.filter(o => o.detail).map(o => `<li><strong>${o.label}</strong> — ${o.detail}</li>`).join("");
-  const content = `<p>${situation}</p>${details ? `<ul>${details}</ul>` : ""}`
-    + (timeoutS ? `<p><em>Skips automatically after ${timeoutS} seconds.</em></p>` : "");
+  const rememberBox = counterpart ? `<label class="aet-reaction-remember"><input type="checkbox" name="aetRemember">
+    Remember my answer for ${esc(counterpart.name)}</label>` : "";
+  const content = `<p>${situation}</p>${details ? `<ul>${details}</ul>` : ""}${rememberBox}`;
+  ensureStyle();
+  let dialog;
+  let ticked = false;
   const choice = await new Promise(resolve => {
     let done = false;
-    const finish = value => { if ( !done ) { done = true; resolve(value); } };
-    const dialog = new DialogV2({
-      window: { title: `Reaction — ${actor.name}` }, content, buttons, position: { width: 480 },
+    const finish = value => { if ( !done ) { done = true; openPrompts = Math.max(0, openPrompts - 1); resolve(value); } };
+    // Several popups at once (one per creature this user controls) cascade instead of stacking exactly.
+    const open = openPrompts++;
+    dialog = new DialogV2({
+      window: { title: `Reaction — ${actor.name}` }, content, buttons, position: { width: 480 }, classes: ["aet-reaction-dialog"],
       submit: result => finish(result ?? "skip")
     });
     Hooks.once(`close${dialog.constructor.name}`, app => { if ( app === dialog ) finish("skip"); });
-    dialog.render({ force: true });
-    if ( timeoutS ) setTimeout(() => { if ( !done ) { finish("skip"); dialog.close(); } }, timeoutS * 1000);
+    dialog.render({ force: true }).then(() => {
+      if ( open ) dialog.setPosition({ left: dialog.position.left + (open * 36), top: dialog.position.top + (open * 36) });
+      dialog.element?.querySelector("input[name=aetRemember]")?.addEventListener("change", ev => { ticked = ev.target.checked; });
+      addTimerBar(dialog, timeoutS);
+    });
+    if ( timeoutS ) setTimeout(() => { if ( !done ) { finish({ timedOut: true }); dialog.close(); } }, timeoutS * 1000);
   });
-  if ( !choice || (choice === "skip") ) return { choice: "skip" };
-  const option = options.find(o => o.id === choice);
+  if ( choice?.timedOut ) return { choice: "skip", timedOut: true };
+  const picked = (choice && options.some(o => o.id === choice)) ? choice : "skip";
+  // A timed-out popup remembers nothing.
+  if ( ticked && counterpart ) await remember(actor, counterpart, options, picked);
+  return { choice: picked };
+}
+
+/**
+ * Use a chosen option's reaction on this client (the controller's). The Reaction is taken BEFORE it happens: a spell cast
+ * as a reaction opens its own spellCast window (Counterspell can be counterspelled), and the caster mustn't be offered a
+ * reaction in it. A reaction cancelled before it happened gives the Reaction back; one countered stays spent (2024
+ * Counterspell: the reaction is wasted, the slot isn't).
+ */
+async function useOption(actorUuid, option) {
+  const actor = fromUuidSync(actorUuid);
+  if ( !actor || !option ) return { choice: "skip" };
+  // Two windows can ask the same creature at once (an Opportunity Attack and Shield): only the first used gets its
+  // Reaction; the other isn't used and costs nothing.
+  if ( (option.reaction !== false) && reactionUsed(actor) ) {
+    await note(actor, `<strong>${option.label}</strong> isn't used — ${actor.name} has already used its Reaction.`);
+    return { choice: "skip" };
+  }
+  if ( option.reaction === false ) return performOption(actor, option, {});
+  const state = {};
+  holding.add(actor.uuid);
+  await markReactionUsed(actor);
+  try {
+    const result = await performOption(actor, option, state);
+    if ( (result?.choice === "skip") && !state.countered ) await unmarkReactionUsed(actor);
+    return result;
+  } catch(err) {
+    if ( !state.countered ) await unmarkReactionUsed(actor);
+    throw err;
+  } finally {
+    holding.delete(actor.uuid);
+  }
+}
+
+/** useOption's work: spend, cast or use the option. `state.countered` is set when a cast was counterspelled. */
+async function performOption(actor, option, state) {
+  const choice = option.id;
   if ( option?.free ) {
     if ( option.reaction !== false ) await markReactionUsed(actor);
     await markTurn(actor, option);
@@ -321,7 +518,7 @@ async function showPrompt(actorUuid, situation, options) {
     // An item casting its spell: cast it for free now, so the spell's own effects apply (Shield's +5 AC).
     const spell = option.cost.spell ? actor.items.get(option.cost.spell) : null;
     const spellActivity = spell?.system.activities?.find(a => a.activation?.type === "reaction") ?? spell?.system.activities?.contents[0];
-    if ( spellActivity ) await spellActivity.use({ [MODULE_ID]: { reacted: true }, consume: { spellSlot: false, resources: false },
+    if ( spellActivity ) await spellActivity.use({ [MODULE_ID]: { reacted: true, state }, consume: { spellSlot: false, resources: false },
       cause: { resources: false } },
       { configure: false }, {});
     if ( option.reaction !== false ) await markReactionUsed(actor);
@@ -331,7 +528,7 @@ async function showPrompt(actorUuid, situation, options) {
   const activity = actor.items.get(option?.itemId)?.system.activities.get(option?.activityId);
   if ( !activity ) return { choice: "skip" };
   if ( option.targetUuid ) fromUuidSync(option.targetUuid)?.object?.setTarget(true, { releaseOthers: true });
-  const usage = { [MODULE_ID]: { reacted: true } };
+  const usage = { [MODULE_ID]: { reacted: true, state } };
   // The outcome deals with the damage itself (Hand of Harm, Deflect Attacks): don't let dnd5e roll it too.
   if ( option.quiet ) usage.subsequentActions = false;
   const slot = !option.configure && lowestSlot(activity);
@@ -444,19 +641,29 @@ async function runAfter(reactor, item, after, subjectUuid, hitUuid, castLevel=nu
 Hooks.once("ready", () => {
   game.socket.on(SOCKET, async data => {
     if ( (data?.type === "reactionPrompt") && (data.userId === game.user.id) && (!game.user.isGM || isLeadGM()) ) {
-      const result = await showPrompt(data.actorUuid, data.situation, data.options);
+      const result = await promptChoice(data.actorUuid, data.situation, data.options, data.counterpart ?? null);
+      game.socket.emit(SOCKET, { type: "reactionResponse", requestId: data.requestId, ...result });
+    }
+    else if ( (data?.type === "reactionUse") && (data.userId === game.user.id) && (!game.user.isGM || isLeadGM()) ) {
+      let result = { choice: "skip" };
+      try { result = await useOption(data.actorUuid, data.option); }
+      catch(err) { console.error(`${MODULE_ID} | using a reaction failed`, err); }
       game.socket.emit(SOCKET, { type: "reactionResponse", requestId: data.requestId, ...result });
     }
     else if ( data?.type === "reactionResponse" ) {
       const resolve = pending.get(data.requestId);
       if ( resolve ) {
         pending.delete(data.requestId);
-        resolve({ choice: data.choice, used: data.used, castLevel: data.castLevel });
+        resolve({ choice: data.choice, used: data.used, castLevel: data.castLevel, timedOut: data.timedOut });
       }
     }
     else if ( (data?.type === "markReaction") && isLeadGM() ) {
       const actor = fromUuidSync(data.actorUuid);
       if ( actor ) await combatantFor(actor)?.setFlag(MODULE_ID, "reactionUsed", true);
+    }
+    else if ( (data?.type === "unmarkReaction") && isLeadGM() ) {
+      const actor = fromUuidSync(data.actorUuid);
+      if ( actor ) await combatantFor(actor)?.unsetFlag(MODULE_ID, "reactionUsed");
     }
   });
 });
@@ -506,8 +713,102 @@ function describeRollOutcome(outcome) {
 /* -------------------------------------------- */
 
 /**
- * An attack roll hit. Offers hitBy to the target and d20Succeeded to creatures that can react to the attacker, one
- * creature at a time; each answer can change the result.
+ * Two or more creatures chose a reaction to the same moment: the player (or GM) whose turn it is puts them in order.
+ * Entries not chosen keep their place at the end (nothing to order). Resolves the entries in the order to use them.
+ */
+async function chooseOrder(answered) {
+  const chosen = answered.filter(e => e.choice && (e.choice !== "skip") && e.opts.some(o => o.option.id === e.choice));
+  if ( chosen.length < 2 ) return answered;
+  const rest = answered.filter(e => !chosen.includes(e));
+  const scene = tokenFor(chosen[0].reactor)?.parent;
+  const combat = game.combats.find(c => c.started && (!scene || (c.scene?.id === scene.id))) ?? null;
+  const turnActor = combat?.combatant?.actor ?? null;
+  const user = (turnActor ? controllerOf(turnActor) : null) ?? game.users.activeGM;
+  if ( !user ) return answered;
+  const items = chosen.map((e, i) => ({ key: String(i),
+    label: `${e.reactor.name}: ${e.opts.find(o => o.option.id === e.choice)?.label ?? "reaction"}` }));
+  const payload = { situation: chosen[0].situation ?? "", items, turnName: turnActor?.name ?? null };
+  let order = null;
+  try { order = await runAs(user, "orderReactions", payload); }
+  catch(err) { console.error(`${MODULE_ID} | ordering reactions failed`, err); }
+  const keys = Array.isArray(order) && (order.length === items.length) && items.every(it => order.includes(it.key)) ? order : null;
+  const sorted = keys ? keys.map(k => chosen[Number(k)]) : chosen;
+  if ( keys && keys.some((k, i) => k !== String(i)) ) {
+    await ChatMessage.implementation.create({ content: `<p><strong>Reactions resolve in this order</strong>${turnActor
+      ? ` (${foundry.utils.escapeHTML(turnActor.name)}'s turn)` : ""}: ${sorted.map((e, i) => `${i + 1}. ${foundry.utils.escapeHTML(items[chosen.indexOf(e)].label)}`).join(" · ")}.</p>` });
+  }
+  return [...sorted, ...rest];
+}
+
+/** The ordering popup, on the turn-holder's client: ▲/▼ to reorder; "Resolve" (or the timeout) keeps what's shown. */
+HANDLERS.orderReactions = async function({ situation, items, turnName }) {
+  const { DialogV2 } = foundry.applications.api;
+  const esc = foundry.utils.escapeHTML;
+  const timeoutS = setting("reactionTimeout") || 0;
+  ensureStyle();
+  const rows = items.map(it => `<li data-key="${esc(it.key)}"><span>${esc(it.label)}</span>
+    <button type="button" data-move="-1" data-tooltip="Earlier"><i class="fa-solid fa-chevron-up"></i></button>
+    <button type="button" data-move="1" data-tooltip="Later"><i class="fa-solid fa-chevron-down"></i></button></li>`).join("");
+  const content = `<p>${situation}</p><p>Several creatures react at the same moment${turnName ? ` — it's <strong>${esc(turnName)}</strong>'s turn, so you decide` : ""}. In what order do they happen?</p>
+    <ol class="aet-reaction-order">${rows}</ol>`;
+  const current = dialog => [...(dialog?.element?.querySelectorAll("li[data-key]") ?? [])].map(li => li.dataset.key);
+  let dialog;
+  const result = await new Promise(resolve => {
+    let done = false;
+    const finish = value => { if ( !done ) { done = true; resolve(value); } };
+    dialog = new DialogV2({
+      window: { title: "Reactions — order" }, content, position: { width: 460 }, classes: ["aet-reaction-dialog"],
+      buttons: [{ action: "ok", label: "Resolve in this order", icon: "fa-solid fa-list-ol", default: true,
+        callback: (event, button, d) => current(d) }],
+      submit: value => finish(Array.isArray(value) ? value : current(dialog))
+    });
+    Hooks.once(`close${dialog.constructor.name}`, app => { if ( app === dialog ) finish(current(dialog)); });
+    dialog.render({ force: true }).then(() => {
+      const list = dialog.element?.querySelector(".aet-reaction-order");
+      list?.addEventListener("click", ev => {
+        const btn = ev.target.closest("button[data-move]");
+        if ( !btn ) return;
+        const li = btn.closest("li");
+        if ( Number(btn.dataset.move) < 0 ) { if ( li.previousElementSibling ) li.parentElement.insertBefore(li, li.previousElementSibling); }
+        else if ( li.nextElementSibling ) li.parentElement.insertBefore(li.nextElementSibling, li);
+      });
+      addTimerBar(dialog, timeoutS);
+    });
+    if ( timeoutS ) setTimeout(() => { if ( !done ) { finish(current(dialog)); dialog.close(); } }, timeoutS * 1000);
+  });
+  return result;
+};
+
+/**
+ * Timing: every creature that can react to a moment is asked AT ONCE (askAll); when all have answered (the order
+ * answers arrive in never matters), they are used one at a time. Default order: the creature the moment happens to
+ * first (where the window puts it first), then the others in initiative order from the current turn. When two or more
+ * creatures chose a reaction, the controller of the creature whose turn it is orders them (2024 PHB p. 374,
+ * Simultaneous Effects; out of combat, the GM) — see chooseOrder; on timeout the default order stands. Before each, the
+ * window checks the moment is still open (the attack still hits, the save still succeeds, the spell isn't countered…);
+ * if not, that reaction isn't used and nothing is spent.
+ * @param {object[]} answered   askAll's result: { reactor, opts, choice }
+ * @param {Function} stillOpen  () → boolean
+ * @param {Function} apply      async (entry, picked, used: { castLevel }) — what the used reaction does to the moment
+ */
+async function resolveInOrder(answered, stillOpen, apply) {
+  answered = await chooseOrder(answered);
+  for ( const entry of answered ) {
+    const picked = entry.opts.find(o => o.option.id === entry.choice);
+    if ( !picked ) continue;
+    if ( !stillOpen() ) {
+      await note(entry.reactor, `<strong>${picked.label}</strong> isn't needed any more — not used, nothing spent.`);
+      continue;
+    }
+    const used = await useChosen(entry.reactor, picked.option);
+    if ( !used?.choice || (used.choice === "skip") ) continue;
+    await apply(entry, picked, used);
+  }
+}
+
+/**
+ * An attack roll hit. Offers hitBy to the target and d20Succeeded to creatures that can react to the attacker, all at
+ * once; the answers are used in order, each able to change the result.
  * @param {{attacker: Actor5e, target: Actor5e, activity: Activity, roll: D20Roll, ac: number}} state
  * @returns {Promise<{hit: boolean, total: number, ac: number, changed: boolean}>}
  */
@@ -520,24 +821,24 @@ export async function attackHit(state) {
   let changed = false;
 
   const reactors = [target, ...candidates(scene).filter(a => (a.uuid !== target.uuid) && (a.uuid !== attacker.uuid))];
+  const data = { kind: "attack", total: cur.total, ac, attacker: attacker.getRollData() };
+  const situation = `<strong>${attacker.name}</strong> hits <strong>${target.name}</strong> with `
+    + `${state.activity.item?.name ?? "an attack"} (${cur.total} vs AC ${ac}).`;
+  const entries = [];
   for ( const reactor of reactors ) {
-    if ( !isHit() ) break;
-    const data = { kind: "attack", total: cur.total, ac, attacker: attacker.getRollData() };
     const opts = [
       ...eligible(reactor, "hitBy", { scene, subject: target, data }),
       ...eligible(reactor, "d20Succeeded", { scene, subject: attacker, data })
     ];
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: previewAttack(o.outcome, cur, ac) || o.detail }));
-    const situation = `<strong>${attacker.name}</strong> hits <strong>${target.name}</strong> with `
-      + `${state.activity.item?.name ?? "an attack"} (${cur.total} vs AC ${ac}).`;
-    const { choice, castLevel } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: attacker,
+      options: opts.map(o => ({ ...o.option, detail: previewAttack(o.outcome, cur, ac) || o.detail })) });
+  }
+  if ( entries.length ) await resolveInOrder(await askAll(entries), isHit, async ({ reactor }, picked, { castLevel }) => {
     if ( picked.outcome.type === "damageNext" ) {
       await queueDamageMod(target, state.activity, picked, reactor, castLevel, cur.isCritical);
       await afterReaction(reactor, picked, { castLevel });
-      continue;
+      return;
     }
     if ( picked.outcome.type === "acBonus" ) ac += Number(picked.outcome.value) || 0;
     else cur = await applyRollOutcome(picked.outcome, cur, roll, attacker, reactor, picked.label);
@@ -545,7 +846,7 @@ export async function attackHit(state) {
     await note(reactor, `<strong>${picked.label}</strong>: ${isHit() ? `the attack still hits (${cur.total} vs AC ${ac})`
       : `<strong>the attack now misses</strong> (${cur.total} vs AC ${ac})`}.`);
     await afterReaction(reactor, picked);
-  }
+  });
   // The attacker itself: things it can do because it hit (Divine Smite). Not reactions.
   if ( isHit() ) {
     const mode = roll.options?.advantageMode ?? 0;
@@ -563,7 +864,7 @@ export async function attackHit(state) {
       const options = opts.map(o => ({ ...o.option, detail: o.detail || previewAttack(o.outcome, cur, ac) }));
       const situation = `You hit <strong>${target.name}</strong> with ${state.activity.item?.name ?? "an attack"}`
         + `${cur.isCritical ? " — <strong>critical hit</strong>" : ""}.`;
-      const { choice, castLevel } = await ask(attacker, situation, options);
+      const { choice, castLevel } = await ask(attacker, situation, options, { counterpart: target });
       const picked = opts.find(o => o.option.id === choice);
       if ( !picked ) break;
       if ( picked.outcome.type === "damageNext" ) await queueDamageMod(target, state.activity, picked, attacker, castLevel, cur.isCritical);
@@ -645,21 +946,21 @@ export async function saveSucceeded(state) {
   const scene = tokenFor(actor)?.parent;
   const success = () => cur.total >= dc;
   let changed = false;
+  const situation = `<strong>${actor.name}</strong> succeeds on ${state.label ?? "a saving throw"} (${cur.total} vs DC ${dc}).`;
+  const entries = [];
   for ( const reactor of candidates(scene).filter(a => a.uuid !== actor.uuid) ) {
-    if ( !success() ) break;
     const opts = eligible(reactor, "d20Succeeded", { scene, subject: actor, data: { kind: state.kind ?? "save", total: cur.total, dc } });
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: describeRollOutcome(o.outcome) || o.detail }));
-    const situation = `<strong>${actor.name}</strong> succeeds on ${state.label ?? "a saving throw"} (${cur.total} vs DC ${dc}).`;
-    const { choice } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: actor,
+      options: opts.map(o => ({ ...o.option, detail: describeRollOutcome(o.outcome) || o.detail })) });
+  }
+  if ( entries.length ) await resolveInOrder(await askAll(entries), success, async ({ reactor }, picked) => {
     cur = await applyRollOutcome(picked.outcome, cur, roll, actor, reactor, picked.label);
     changed = true;
     await note(reactor, `<strong>${picked.label}</strong>: ${actor.name} ${success() ? "still succeeds" : "<strong>now fails</strong>"} `
       + `(${cur.total} vs DC ${dc}).`);
     await afterReaction(reactor, picked);
-  }
+  });
   return { success: success(), total: cur.total, changed };
 }
 
@@ -676,15 +977,15 @@ export async function checkFailed(state) {
   const scene = tokenFor(actor)?.parent;
   const success = () => cur.total >= dc;
   let changed = false;
+  const situation = `<strong>${actor.name}</strong> fails ${state.label ?? "a check"} (${cur.total} vs DC ${dc}).`;
+  const entries = [];
   for ( const reactor of [actor, ...candidates(scene).filter(a => a.uuid !== actor.uuid)] ) {
-    if ( success() ) break;
     const opts = eligible(reactor, "d20Failed", { scene, subject: actor, data: { kind: "check", total: cur.total, dc, ...(state.data ?? {}) } });
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: describeRollOutcome(o.outcome) || o.detail }));
-    const situation = `<strong>${actor.name}</strong> fails ${state.label ?? "a check"} (${cur.total} vs DC ${dc}).`;
-    const { choice } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: actor,
+      options: opts.map(o => ({ ...o.option, detail: describeRollOutcome(o.outcome) || o.detail })) });
+  }
+  if ( entries.length ) await resolveInOrder(await askAll(entries), () => !success(), async ({ reactor }, picked) => {
     cur = await applyRollOutcome(picked.outcome, cur, roll, actor, reactor, picked.label);
     changed = true;
     const refund = picked.option.refund;
@@ -694,7 +995,7 @@ export async function checkFailed(state) {
     }
     await note(reactor, `<strong>${picked.label}</strong>: ${actor.name} ${success() ? "<strong>now succeeds</strong>" : "still fails"} (${cur.total} vs DC ${dc})${!success() && refund ? " — nothing spent" : ""}.`);
     await afterReaction(reactor, picked);
-  }
+  });
   return { success: success(), total: cur.total, changed };
 }
 
@@ -744,15 +1045,17 @@ export async function damageIncoming(actor, damages, { fromAttack=false }={}) {
   if ( total <= 0 ) return damages;
   const types = Array.from(new Set(damages.map(d => d.type).filter(Boolean)));
   const result = damages.map(d => ({ ...d }));
+  const situation = `<strong>${actor.name}</strong> is about to take ${total} damage (${types.join(", ") || "untyped"}).`;
+  const entries = [];
   for ( const reactor of [actor, ...candidates(scene).filter(a => a.uuid !== actor.uuid)] ) {
     const opts = eligible(reactor, "damageIncoming", { scene, subject: actor, data: { kind: "damage", total, types, fromAttack } });
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: describeDamageOutcome(o.outcome) || o.detail }));
-    const now = result.reduce((s, d) => s + d.value, 0);
-    const situation = `<strong>${actor.name}</strong> is about to take ${now} damage (${types.join(", ") || "untyped"}).`;
-    const { choice } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: actor,
+      options: opts.map(o => ({ ...o.option, detail: describeDamageOutcome(o.outcome) || o.detail })) });
+  }
+  const remaining = () => result.reduce((s, d) => s + d.value, 0);
+  if ( entries.length ) await resolveInOrder(await askAll(entries), () => remaining() > 0, async ({ reactor }, picked) => {
+    const now = remaining();
     const outcome = picked.outcome;
     if ( outcome.type === "damage" ) {
       const matches = d => !outcome.types?.length || outcome.types.includes(d.type);
@@ -768,10 +1071,10 @@ export async function damageIncoming(actor, damages, { fromAttack=false }={}) {
         }
       }
     }
-    const left = result.reduce((s, d) => s + d.value, 0);
+    const left = remaining();
     await note(reactor, `<strong>${picked.label}</strong>: ${actor.name} takes ${left} instead of ${now}.`);
     await afterReaction(reactor, picked, { zeroed: left <= 0 });
-  }
+  });
   return result;
 }
 
@@ -800,18 +1103,20 @@ export async function spellCast(activity) {
     hasComponents: hasParts && !subtle
   };
   const targets = Array.from(game.user.targets ?? [], t => t.actor?.uuid).filter(Boolean);
+  const situation = `<strong>${caster.name}</strong> is casting <strong>${activity.item.name}</strong>.`;
+  const entries = [];
   for ( const reactor of candidates(scene).filter(a => a.uuid !== caster.uuid) ) {
     const opts = eligible(reactor, "spellCast", { scene, subject: caster, data, targets });
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: (o.outcome.type === "counter")
-      ? `${caster.name} must succeed on a ${(o.outcome.ability ?? "con").toUpperCase()} save or the spell fails` : o.detail }));
-    const situation = `<strong>${caster.name}</strong> is casting <strong>${activity.item.name}</strong>.`;
-    const { choice } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: caster, options: opts.map(o => ({ ...o.option, detail: (o.outcome.type === "counter")
+      ? `${caster.name} must succeed on a ${(o.outcome.ability ?? "con").toUpperCase()} save or the spell fails` : o.detail })) });
+  }
+  if ( !entries.length ) return false;
+  let countered = false;
+  await resolveInOrder(await askAll(entries), () => !countered, async ({ reactor }, picked) => {
     if ( picked.outcome.type !== "counter" ) {
       await afterReaction(reactor, picked);
-      continue;
+      return;
     }
     const ability = picked.outcome.ability ?? "con";
     const dc = ((picked.outcome.dc === undefined) || (picked.outcome.dc === "source"))
@@ -819,11 +1124,11 @@ export async function spellCast(activity) {
     const rolls = await caster.rollSavingThrow({ ability, target: dc }, { configure: false }, {});
     const saved = (rolls?.[0]?.total ?? -Infinity) >= dc;
     await note(reactor, `<strong>${picked.label}</strong>: ${caster.name} ${saved ? "resists — the spell goes ahead"
-      : "<strong>fails — the spell is countered</strong> (nothing spent)"} (DC ${dc}).`);
+      : "<strong>fails — the spell is countered</strong> (no spell slot spent; the action or reaction used to cast it is)"} (DC ${dc}).`);
     await afterReaction(reactor, picked);
-    if ( !saved ) return true;
-  }
-  return false;
+    if ( !saved ) countered = true;
+  });
+  return countered;
 }
 
 /**
@@ -845,23 +1150,26 @@ export async function d20Rolling(rolls, config, message) {
   message.data = foundry.utils.expandObject(message.data ?? {});
   const what = message.data.flavor ? `<em>${message.data.flavor}</em>` : "a d20 roll";
   const data = { kind: config.hookNames?.[0] ?? "d20", advantage: mode > 0, disadvantage: mode < 0 };
+  const situation = `<strong>${subject.name}</strong> is about to roll ${what} with <strong>${mode > 0 ? "advantage" : "disadvantage"}</strong>.`;
+  const entries = [];
   for ( const reactor of candidates(scene) ) {
     const opts = eligible(reactor, "d20Rolling", { scene, subject, data });
     if ( !opts.length ) continue;
-    const options = opts.map(o => ({ ...o.option, detail: o.detail || (o.outcome.type === "straight"
-      ? "the roll ignores advantage and disadvantage (the first of the two d20s counts)" : "") }));
-    const situation = `<strong>${subject.name}</strong> is about to roll ${what} with <strong>${mode > 0 ? "advantage" : "disadvantage"}</strong>.`;
-    const { choice } = await ask(reactor, situation, options);
-    const picked = opts.find(o => o.option.id === choice);
-    if ( !picked ) continue;
+    entries.push({ reactor, opts, situation, counterpart: subject, options: opts.map(o => ({ ...o.option, detail: o.detail || (o.outcome.type === "straight"
+      ? "the roll ignores advantage and disadvantage (the first of the two d20s counts)" : "") })) });
+  }
+  if ( !entries.length ) return;
+  // Only the first reaction used counts; the rest aren't needed.
+  let done = false;
+  await resolveInOrder(await askAll(entries), () => !done, async ({ reactor }, picked) => {
+    done = true;
     if ( picked.outcome.type === "straight" ) {
       keepFirstD20(roll);
       message.data.flavor = `${message.data.flavor ?? ""} (${picked.label}: first of the 2 rolls kept)`.trim();
       await note(reactor, `<strong>${picked.label}</strong> was used on ${subject.name}'s roll: the first of the two d20s is kept.`);
     }
     await afterReaction(reactor, picked);
-    break;
-  }
+  });
 }
 
 /** Make a 2d20kh/kl roll count only its first d20. */
@@ -892,10 +1200,13 @@ export async function leavesReach(tokenDoc, movement) {
   const steps = movement.passed?.waypoints ?? [];
   if ( steps.length && steps.every(w => INVOLUNTARY_MOVES.has(w.action)) ) return;
   if ( INVOLUNTARY_MOVES.has(movement.passed?.action ?? movement.action) ) return;
-  // Disengaged (status, an effect with the disengaged rule, or one named so): no Opportunity Attacks.
-  if ( mover.statuses?.has("disengaged") || (mover.appliedEffects ?? []).some(e => e.getFlag(MODULE_ID, "disengaged") || /disengag/i.test(e.name)) ) return;
+  // Disengaged (status, an effect with the disengaged rule, or one named so, or a Disengage activity used this turn):
+  // no Opportunity Attacks.
+  if ( mover.statuses?.has("disengaged") || disengagedThisTurn(mover)
+    || (mover.appliedEffects ?? []).some(e => e.getFlag(MODULE_ID, "disengaged") || /disengag/i.test(e.name)) ) return;
   const origin = movement.origin ?? {};
-  for ( const cb of combat.combatants ) {
+  const entries = [];
+  for ( const cb of initiativeOrder(combat) ) {
     const reactorToken = cb.token;
     const reactor = cb.actor;
     if ( !reactor || !reactorToken || (reactorToken.id === tokenDoc.id) || (reactorToken.parent !== tokenDoc.parent) ) continue;
@@ -908,7 +1219,7 @@ export async function leavesReach(tokenDoc, movement) {
         againstAlly = true;
       }
     } else if ( reactorToken.disposition === tokenDoc.disposition ) continue;
-    if ( NO_REACT.some(s => reactor.statuses?.has(s)) || reactionUsed(reactor) ) continue;
+    if ( outOfFight(reactor, reactorToken) || reactionUsed(reactor) ) continue;
     // A creature the mover drags along (grapple) moves with it: it isn't left behind.
     if ( reactor.effects.some(e => (e.getFlag(MODULE_ID, "tether")?.source === tokenDoc.uuid) && e.getFlag(MODULE_ID, "tether")?.drag) ) continue;
     const attacks = reactor.items.filter(i => i.type === "weapon").flatMap(item => item.system.activities
@@ -929,10 +1240,30 @@ export async function leavesReach(tokenDoc, movement) {
       options.push({ id: `${unarmed.id}.${activity.id}`, label: `Opportunity Attack — ${activity.name} (Unarmed Strike)`,
         itemId: unarmed.id, activityId: activity.id, targetUuid: tokenDoc.uuid, rollAttack: false });
     }
-    const answer = await ask(reactor, `<strong>${mover.name}</strong>${againstAlly ? " (an ally)" : ""} leaves <strong>${reactor.name}</strong>'s reach.`, options);
-    if ( answer?.choice && (answer.choice !== "skip") ) await stopIfHeld(tokenDoc, reactorToken, reach, movement);
+    entries.push({ reactor, reactorToken, reach, options, counterpart: mover, opts: options.map(option => ({ option, label: option.label })),
+      situation: `<strong>${mover.name}</strong>${againstAlly ? " (an ally)" : ""} leaves <strong>${reactor.name}</strong>'s reach.` });
   }
+  if ( !entries.length ) return;
+  // Everyone whose reach it left is asked at once; the attacks are made in combat order, while the mover is still up.
+  await resolveInOrder(await askAll(entries), () => !outOfFight(mover, tokenDoc),
+    ({ reactorToken, reach }) => stopIfHeld(tokenDoc, reactorToken, reach, movement));
 }
+
+/**
+ * Disengage taken through an activity named "Disengage" (dnd5e's own Cunning Action, a monster's Nimble Escape…), or an
+ * unnamed activity of an item named so, even one that applies no Disengaged effect: the creature's movement provokes
+ * no Opportunity Attacks for the rest of this turn. Recorded on the actor as that combat turn (flag `disengagedTurn`).
+ */
+Hooks.on("dnd5e.postUseActivity", activity => {
+  const actor = activity?.actor;
+  if ( !actor?.isOwner ) return;
+  const named = activity.name || activity.item?.name || "";
+  if ( !/\bdisengage\b/i.test(named) ) return;
+  const turn = turnKeyOf(actor);
+  if ( turn ) actor.setFlag(MODULE_ID, "disengagedTurn", turn);
+});
+
+const disengagedThisTurn = actor => { const turn = turnKeyOf(actor); return !!turn && (actor.getFlag(MODULE_ID, "disengagedTurn") === turn); };
 
 /** Foundry movement actions that aren't the creature moving itself (no Opportunity Attack). */
 const INVOLUNTARY_MOVES = new Set(["displace", "blink"]);
@@ -966,4 +1297,54 @@ export function anyoneCouldReact(window, subject) {
   return candidates(scene).some(actor => eligible(actor, window, { scene, subject, data: {} }).length > 0);
 }
 
-export const api = { eligible, distanceFt, tokenFor, reactionUsed, markReactionUsed, candidates, controllerOf };
+export const api = { eligible, distanceFt, tokenFor, reactionUsed, markReactionUsed, candidates, controllerOf, memoryOf, resetMemory, askAll };
+
+/* -------------------------------------------- */
+/*  Reset remembered answers                    */
+/* -------------------------------------------- */
+
+/**
+ * The actors holding remembered answers for a directory actor: itself, and its unlinked tokens on every scene (each
+ * monster token keeps its own). Only those this user owns.
+ */
+function memoryHolders(actor) {
+  if ( !actor ) return [];
+  const tokens = game.scenes.contents.flatMap(s => s.tokens.filter(t => !t.actorLink && (t.actorId === actor.id)));
+  return [actor, ...tokens.map(t => t.actor)].filter(a => a?.isOwner && memoryOf(a).length);
+}
+
+/** Forget remembered reaction answers (of these actors), and say so. */
+async function resetDefaults(name, holders) {
+  let n = 0;
+  for ( const a of holders ) {
+    n += memoryOf(a).length;
+    await resetMemory(a);
+  }
+  if ( n ) ui.notifications.info(`${name}: ${n} remembered reaction ${n === 1 ? "answer" : "answers"} forgotten.`);
+}
+
+// Actor directory (right-click an actor): "Reset reaction defaults", for its owners (players and GM).
+Hooks.on("getActorContextOptions", (app, menuItems) => {
+  const actorOf = li => game.actors.get(li?.closest?.("[data-entry-id]")?.dataset.entryId);
+  menuItems.push({
+    label: "Reset reaction defaults", icon: "fa-solid fa-rotate-left",
+    visible: li => memoryHolders(actorOf(li)).length > 0,
+    onClick: (event, li) => { const a = actorOf(li); return resetDefaults(a?.name ?? "", memoryHolders(a)); }
+  });
+});
+
+// Token HUD (right-click a token): the same, for that token's creature.
+Hooks.on("renderTokenHUD", (app, html) => {
+  try {
+    const actor = (app.document ?? app.object?.document)?.actor;
+    const root = html instanceof HTMLElement ? html : html?.[0];
+    if ( !actor?.isOwner || !root || !memoryOf(actor).length ) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "control-icon aet-reaction-reset";
+    btn.dataset.tooltip = "Reset reaction defaults (forget remembered answers)";
+    btn.innerHTML = `<i class="fa-solid fa-rotate-left"></i>`;
+    btn.addEventListener("click", ev => { ev.preventDefault(); ev.stopPropagation(); app.close?.(); resetDefaults(actor.name, [actor]); });
+    (root.querySelector(".col.right") ?? root.querySelector(".right") ?? root).append(btn);
+  } catch(err) { console.error(`${MODULE_ID} | token HUD`, err); }
+});

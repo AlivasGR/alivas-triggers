@@ -64,6 +64,7 @@ const DEFS = {
     { off: "Off", advantage: "Advantage (DMG)", plus2: "+2 to hit", custom: "Custom modifier (below)",
       surround: "Surround: +1 per flanker, up to PB (stacks with Advantage)" }),
   flankingRanged: bool("Surround flanking: ranged attacks too", "With Flanking set to Surround: ranged weapon and spell attacks against a flanked creature get the bonus too, and ranged attackers add to it. A creature that attacked a target at range on its turn adds +1 to that target's flank bonus from the end of that turn until the end of its next turn, whatever happens to it meanwhile, and keeps adding while it attacks it at range each turn. The target must still be flanked by two melee opponents on opposite sides.", true),
+  flankingDisplay: bool("Flanking: show who counts", "While you target one creature, lines on the map show who counts toward flanking it: with Surround, every opponent threatening it (gold when it is flanked, grey when it isn't yet) and ranged attackers adding to it (blue), and the bonus your selected token would get; with the other variants, the ally on the opposite side of your selected token (gold). Each user sees only their own target.", true),
   flankingFormula: text("Flanking: custom modifier", "Added to melee attack rolls when Flanking is set to Custom (a number or formula, e.g. 1d4).", "2"),
   unseenAttacks: bool("Unseen attackers and targets", "Attack rolls against a target the attacker can't see have Disadvantage; attacks by an attacker the target can't see have Advantage. Uses token vision (darkness, Invisible, Blinded; Blindsight, Truesight and See Invisibility count). Scenes without token vision are unaffected."),
 
@@ -94,7 +95,7 @@ export const GROUPS = {
   interactions: ["interactMenu", "interactHud", "interactionRange"],
   trading: ["tradeRules", "tradeAnyDistanceOutOfCombat", "tradeThrowRange", "tradeThrowCheck", "tradeThrowCheckDc", "tradeCatchDc", "tradeCatchHeavyDc",
     "tradeHeavyLb", "throwItems", "throwLightPerStr", "throwHeavyPerStr", "throwHeavyDieLb", "tradeRetrieveUtilize", "fragileHeuristic", "fragilePattern", "tradeAskTimeout"],
-  cover: ["coverDialog", "coverButtons", "unseenAttacks", "damageTypeChoice", "flanking", "flankingRanged", "flankingFormula"],
+  cover: ["coverDialog", "coverButtons", "unseenAttacks", "damageTypeChoice", "flanking", "flankingRanged", "flankingFormula", "flankingDisplay"],
   economy: ["economyTracking", "freeHandChecks", "blockedOffers", "grappleFollowThrough", "skillAbilityMenu"],
   factions: ["factions", "factionPC", "factionOaAllies"],
   locks: ["doorLocks", "defaultLockDc", "dropTiming", "pileComposite", "pileNames", "pileSingleScale"]

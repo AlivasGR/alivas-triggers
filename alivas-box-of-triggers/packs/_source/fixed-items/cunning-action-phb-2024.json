@@ -240,12 +240,17 @@
       "hash": "cunning%20action_rogue_xphb_2_xphb"
     },
     "alivas-box-of-triggers": {
-      "version": 1,
+      "version": 2,
       "match": [
         {
           "type": "feat",
           "identifier": "cunning-action",
           "book": "PHB 2024"
+        },
+        {
+          "type": "feat",
+          "identifier": "cunning-action",
+          "book": "SRD 5.2"
         }
       ]
     }

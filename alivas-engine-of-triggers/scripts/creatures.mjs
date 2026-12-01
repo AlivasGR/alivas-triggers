@@ -99,6 +99,25 @@ export function distanceFt(a, b, posA) {
   return (Math.round(Math.max(gapX, gapY) / grid.size) + 1) * grid.distance;
 }
 
+/** Statuses that take a creature out of the fight (Incapacitated and what implies it, or death). */
+export const OUT_OF_FIGHT = ["dead", "incapacitated", "paralyzed", "petrified", "stunned", "unconscious"];
+
+/**
+ * Is the creature out of the fight: one of those statuses, at 0 HP (a monster the GM hasn't marked dead), or its
+ * combatant marked Defeated? Such a creature takes no reactions, makes no Opportunity Attacks, doesn't flank, isn't
+ * Sneak Attack's ally and doesn't keep a grapple.
+ * @param {Actor5e} actor
+ * @param {TokenDocument} [token]  Its token, when known.
+ */
+export function outOfFight(actor, token) {
+  if ( !actor ) return true;
+  if ( OUT_OF_FIGHT.some(s => actor.statuses?.has(s)) ) return true;
+  const hp = actor.system?.attributes?.hp;
+  if ( hp && (Number(hp.max) > 0) && (Number(hp.value) <= 0) ) return true;
+  token ??= tokenFor(actor);
+  return !!token?.combatant?.defeated;
+}
+
 /**
  * Can the viewer's token see the target's token? Uses Foundry's own vision from the viewer's point of view: walls,
  * light, the token's detection modes (darkvision, blindsight, see invisibility…), Invisible / Blinded.
